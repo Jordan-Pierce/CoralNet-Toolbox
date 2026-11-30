@@ -1163,8 +1163,9 @@ class Base(QDialog):
         self.workers_spinbox = QSpinBox()
         self.workers_spinbox.setMinimum(0)
         self.workers_spinbox.setMaximum(64)
-        self.workers_spinbox.setValue(0)
-        self.workers_spinbox.setToolTip("Number of worker threads for parallel data loading.\n0 = load data in the main thread. Higher values speed up training on systems with multiple CPU cores.\nRecommended: Number of CPU cores or fewer.")
+        # Not 0: that decodes every image and mask one at a time while the GPU waits
+        self.workers_spinbox.setValue(min(8, os.cpu_count() or 1))
+        self.workers_spinbox.setToolTip("Number of worker processes for parallel data loading.\n0 = load data in the main process, which is much slower, especially on large images.\nLower it if training runs out of system memory. Recommended: Number of CPU cores or fewer.")
         form_layout.addRow("Workers:", self.workers_spinbox)
 
         # Cache

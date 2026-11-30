@@ -125,8 +125,12 @@ cuda-version = "12.9.*"
 # 8.4.216 and up: semantic training is several times faster under Ultralytics'
 # default deterministic=True. Up to 8.4.171 the Dice loss's boolean-index backward
 # ran torch's deterministic index_put, most of each step (upstream PRs #27027, #27154, #27301).
+# 8.4.223 and up: semantic validation no longer resizes its logits through the slow
+# decomposed bilinear that deterministic=True selects (ops.scale_masks).
 # Kept in step with requirements.txt.
-ultralytics = ">=8.4.216,<8.5"
+ultralytics = ">=8.4.223,<8.5"
+# What upstream 8.4.223 requires; the conda-forge recipe still accepts older.
+ultralytics-thop = ">=2.2.4"
 open-clip-torch = ">=2.20.0,<4"
 transformers = ">=5.0.0,<6"
 scikit-learn = "*"

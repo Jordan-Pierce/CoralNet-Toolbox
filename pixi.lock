@@ -371,8 +371,8 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/typing_extensions-4.16.0-pyhcf101f3_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026c-h151e31d_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/ujson-6.0.0-py312h80505a6_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/ultralytics-8.4.216-pyh296ea79_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/ultralytics-thop-2.1.6-pyhcf101f3_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/ultralytics-8.4.223-pyh296ea79_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/ultralytics-thop-2.2.5-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/umap-learn-0.5.12-py312h7900ff3_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/unicodedata2-18.0.0-py312h5cc1888_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/uriparser-0.9.8-hac33072_0.conda
@@ -743,8 +743,8 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026c-h151e31d_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/ujson-6.0.0-py312ha1a9051_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/ultralytics-8.4.216-pyh296ea79_0.conda
-      - conda: https://conda.anaconda.org/conda-forge/noarch/ultralytics-thop-2.1.6-pyhcf101f3_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/ultralytics-8.4.223-pyh296ea79_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/noarch/ultralytics-thop-2.2.5-pyh5ded981_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/umap-learn-0.5.12-py312h2e8e312_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/unicodedata2-18.0.0-py312he06e257_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/uriparser-0.9.8-h5a68840_0.conda
@@ -1401,15 +1401,15 @@ packages:
   timestamp: 1789746819270
 - pypi: ./
   name: coralnet-toolbox
-  version: 1.1.6
-  sha256: 225942eae389166839dea3c7fc69dd3487d17990d695dd7cd54a666b3805c723
+  version: 1.1.7
+  sha256: e29820494ce12b0b3c769e013d49ba73a79a6d61b04bfa1ec3c35034096ca3be
   requires_dist:
   - pyqt5>=5.15.11
   - pyqtads
   - pyqtgraph<0.15
   - torch>=2.1,<3
   - torchvision
-  - ultralytics>=8.4.216,<8.5
+  - ultralytics>=8.4.223,<8.5
   - lightly-train[ultralytics]>=0.17,<1
   - open-clip-torch>=2.20.0,<4
   - transformers>=5.0.0,<6
@@ -10046,9 +10046,9 @@ packages:
   - pkg:pypi/ujson?source=hash-mapping
   size: 50532
   timestamp: 1788568507244
-- conda: https://conda.anaconda.org/conda-forge/noarch/ultralytics-8.4.216-pyh296ea79_0.conda
-  sha256: c8b90700b2d424b593b55c9df570924ece6ac7d81883d1743135ae782941403f
-  md5: f1a3464e92bd45b18a447ad26fcb588d
+- conda: https://conda.anaconda.org/conda-forge/noarch/ultralytics-8.4.223-pyh296ea79_0.conda
+  sha256: 0750783d039327488f1f102b34aac0c35516001dc055b3fb28d8b3e072b01060
+  md5: b76f5632431e317c26ab89563b63c1dc
   depends:
   - cloudpickle >=3.1.1
   - filelock >=3.16.1
@@ -10064,16 +10064,15 @@ packages:
   - requests >=2.23.0
   - ultralytics-thop >=2.1.6
   license: AGPL-3.0-only
-  license_family: AGPL
   purls:
-  - pkg:pypi/ultralytics?source=compressed-mapping
-  size: 1108582
-  timestamp: 1795183786662
-- conda: https://conda.anaconda.org/conda-forge/noarch/ultralytics-thop-2.1.6-pyhcf101f3_0.conda
-  sha256: 752e0695d94c1a2f103fdafba7cbfa4c6b3ebc357b8b933d73d2b567ea3cbf9a
-  md5: f9caf8aa58fb13d3d2559d4eec86cc96
+  - pkg:pypi/ultralytics?source=hash-mapping
+  size: 1113854
+  timestamp: 1796051475540
+- conda: https://conda.anaconda.org/conda-forge/noarch/ultralytics-thop-2.2.5-pyh5ded981_0.conda
+  sha256: dd2287a3e3b1c3c5ff76d08f07edd7acc937a970c065622afee42aa1fb7d77b3
+  md5: 17fe790b8809e809e7f21c2fbd815ba1
   depends:
-  - python >=3.10
+  - python >=3.11
   - numpy
   - pytorch
   - python
@@ -10081,8 +10080,8 @@ packages:
   license_family: AGPL
   purls:
   - pkg:pypi/ultralytics-thop?source=hash-mapping
-  size: 46133
-  timestamp: 1785549645853
+  size: 47998
+  timestamp: 1793796041311
 - conda: https://conda.anaconda.org/conda-forge/linux-64/umap-learn-0.5.12-py312h7900ff3_0.conda
   sha256: 1beab107608c37804197113dbc9f0b96223e5d30c57755506757eed1d5948255
   md5: c111c24423bba40fcbbcf4478366927e

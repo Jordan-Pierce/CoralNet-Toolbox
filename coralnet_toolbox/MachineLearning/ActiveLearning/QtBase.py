@@ -125,7 +125,8 @@ VAL_RATIO = 1.0 - TRAIN_RATIO
 # workers=0 is not a preference. In-place training reads its labels from a class
 # attribute on the dataset, and a DataLoader worker is a separate process that
 # would not have it -- on Windows, where workers are spawned rather than forked,
-# every worker would come up with an empty registry.
+# every worker would come up with an empty registry. So this one differs from the
+# Train Model dialog.
 TRAINING_DEFAULTS = {
     # Ten rather than the Train Model dialog's thirty: rounds here are short by
     # design, and a patience longer than the round is early stopping that can
