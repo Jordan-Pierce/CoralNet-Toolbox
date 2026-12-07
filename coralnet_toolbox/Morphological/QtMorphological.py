@@ -1,6 +1,6 @@
 import numpy as np
 
-from PyQt5.QtCore import Qt, QPointF
+from PyQt5.QtCore import Qt, QEvent, QPointF
 from PyQt5.QtWidgets import (
     QApplication, QDialog, QMessageBox, QLabel, QVBoxLayout,
     QHBoxLayout, QPushButton, QGroupBox, QSizePolicy, QTabWidget, QWidget,
@@ -27,6 +27,7 @@ from coralnet_toolbox.Morphological.overlap_ops import (
     polygon_parts,
 )
 from coralnet_toolbox.Morphological.QtOverlapOperations import OverlapOperationsTab
+from coralnet_toolbox.Morphological.QtFittingOperations import FittingOperationsTab
 
 from coralnet_toolbox.QtProgressBar import ProgressBar
 
@@ -67,6 +68,8 @@ class MorphologicalOperationsDialog(QDialog):
         self.tabs.addTab(self.build_bake_tab(), "Bake / Unbake")
         self.overlap_tab = OverlapOperationsTab(self)
         self.tabs.addTab(self.overlap_tab, "Overlaps")
+        self.fitting_tab = FittingOperationsTab(self)
+        self.tabs.addTab(self.fitting_tab, "Fitting")
         self.tabs.currentChanged.connect(self.on_tab_changed)
         self.layout.addWidget(self.tabs)
 
@@ -125,6 +128,7 @@ class MorphologicalOperationsDialog(QDialog):
 
         footer_layout.addWidget(self.bake_actions)
         footer_layout.addWidget(self.overlap_tab.action_widget)
+        footer_layout.addWidget(self.fitting_tab.action_widget)
 
         close_button = QPushButton("Close")
         close_button.clicked.connect(self.reject)
@@ -135,8 +139,14 @@ class MorphologicalOperationsDialog(QDialog):
     def on_tab_changed(self, index):
         """Show the current tab's buttons and size the dialog to it; QTabWidget
         otherwise sizes every tab to the largest."""
-        self.bake_actions.setVisible(self.tabs.widget(index) is not self.overlap_tab)
-        self.overlap_tab.action_widget.setVisible(self.tabs.widget(index) is self.overlap_tab)
+        current = self.tabs.widget(index)
+        for i in range(self.tabs.count()):
+            tab = self.tabs.widget(i)
+            # The Bake / Unbake tab is a plain QWidget; its buttons are bake_actions
+            actions = getattr(tab, 'action_widget', None) or self.bake_actions
+            actions.setVisible(tab is current)
+        if current is self.fitting_tab:
+            self.fitting_tab.refresh_model_state()
 
         for i in range(self.tabs.count()):
             policy = QSizePolicy.Preferred if i == index else QSizePolicy.Ignored
@@ -159,7 +169,15 @@ class MorphologicalOperationsDialog(QDialog):
 
         # Labels may have been added, removed or recoloured since the last show
         self.overlap_tab.refresh_labels()
+        self.fitting_tab.refresh_labels()
+        self.fitting_tab.refresh_model_state()
         self.update_status_label()
+
+    def changeEvent(self, event):
+        """Re-check for a SAM model on coming back to the dialog: it is loaded elsewhere."""
+        super().changeEvent(event)
+        if event.type() == QEvent.ActivationChange and self.isActiveWindow():
+            self.fitting_tab.refresh_model_state()
 
     def update_status_label(self):
         """Update the status label to show the number of images highlighted."""
@@ -704,8 +722,16 @@ class MorphologicalMixin:
         if not removed and not added:
             return None
 
-        # One bulk delete and add for every image: per-annotation calls repaint and
-        # rebuild the phantom layer each time.
+        self.replace_annotations(removed, added)
+        return removed, added
+
+    def replace_annotations(self, removed, added):
+        """Delete removed and add added, on any images, as a single undo step.
+
+        One bulk delete and add for every image: per-annotation calls repaint
+        and rebuild the phantom layer each time. What was added to the current
+        image is left selected.
+        """
         self.unselect_annotations()
         self.delete_annotations(removed, record_action=False)
         self.add_annotations(added, record_action=False)
@@ -714,5 +740,3 @@ class MorphologicalMixin:
         current = [a for a in added if a.image_path == self.current_image_path]
         if current:
             self.select_annotations_bulk(current)
-
-        return removed, added

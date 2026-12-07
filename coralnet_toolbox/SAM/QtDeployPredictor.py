@@ -758,44 +758,70 @@ class DeployPredictorDialog(QDialog):
             return output_results
 
         finally:
-            # Release the batch images' features and arrays so RAM and VRAM
-            # don't accumulate across a long batch, then put back what was
-            # encoded before this call. Interactive tools share this predictor:
-            # wiping their work area's features left the SAM tool prompting
-            # against nothing, which raised inside a hover handler and exited
-            # the app.
-            try:
-                self.original_image = None
-                self.image_path = None
-                self.features_imgsz = None
-                # reset_image() zeros both .im (preprocessed tensor, GPU) and
-                # .features (ViT output, GPU); covers SAM / SAM2 / SAM3.
-                if hasattr(self.loaded_model, 'reset_image'):
+            self._release_batch(session)
+            QApplication.restoreOverrideCursor()
+
+    def begin_batch(self):
+        """Prepare the predictor for a caller that encodes its own images.
+
+        The Fitting tab (Morphological/fitting_ops) encodes crops itself and
+        decodes to low-resolution logits, so it drives the predictor directly
+        between this and end_batch.
+
+        Returns:
+            The encoded session to hand back to end_batch.
+        """
+        session = self._snapshot_session()
+        self.loaded_model.args.imgsz = self._snapped_imgsz()
+        self._adopt_shared_weights()
+        return session
+
+    def end_batch(self, session):
+        """Share the model a batch built, then release the batch; see _release_batch."""
+        model = getattr(self.loaded_model, 'model', None)
+        if model is not None and self.weights_key is not None:
+            SharedWeights.register(*self.weights_key, model)
+        self._release_batch(session)
+
+    def _release_batch(self, session):
+        """Free a batch's features and arrays, then put back what was encoded before it.
+
+        Without the release, RAM and VRAM accumulate across a long batch.
+        Interactive tools share this predictor: wiping their work area's
+        features left the SAM tool prompting against nothing, which raised
+        inside a hover handler and exited the app.
+        """
+        try:
+            self.original_image = None
+            self.image_path = None
+            self.features_imgsz = None
+            # reset_image() zeros both .im (preprocessed tensor, GPU) and
+            # .features (ViT output, GPU); covers SAM / SAM2 / SAM3.
+            if hasattr(self.loaded_model, 'reset_image'):
+                try:
+                    self.loaded_model.reset_image()
+                except Exception:
+                    pass
+            # Drop references rather than clearing dicts in place: SAM 2/3
+            # features are a dict that may be the session's, restored below.
+            for attr in ('features', 'im', 'interm_features', 'dataset'):
+                if hasattr(self.loaded_model, attr):
                     try:
-                        self.loaded_model.reset_image()
+                        setattr(self.loaded_model, attr, None)
                     except Exception:
                         pass
-                # Drop references rather than clearing dicts in place: SAM 2/3
-                # features are a dict that may be the session's, restored below.
-                for attr in ('features', 'im', 'interm_features', 'dataset'):
-                    if hasattr(self.loaded_model, attr):
-                        try:
-                            setattr(self.loaded_model, attr, None)
-                        except Exception:
-                            pass
-                # Ultralytics pops from .prompts, so it must stay a dict.
-                prompts = getattr(self.loaded_model, 'prompts', None)
-                if isinstance(prompts, dict):
-                    prompts.clear()
-            except Exception:
-                pass
-            self._restore_session(session)
-            gc.collect()
-            try:
-                empty_cache()
-            except Exception:
-                pass
-            QApplication.restoreOverrideCursor()
+            # Ultralytics pops from .prompts, so it must stay a dict.
+            prompts = getattr(self.loaded_model, 'prompts', None)
+            if isinstance(prompts, dict):
+                prompts.clear()
+        except Exception:
+            pass
+        self._restore_session(session)
+        gc.collect()
+        try:
+            empty_cache()
+        except Exception:
+            pass
 
     def deactivate_model(self):
         """
