@@ -1,6 +1,6 @@
 [project]
 name = "coralnet-toolbox"
-version = "1.1.7"
+version = "1.1.8"
 
 dynamic = [
     "dependencies",
@@ -40,7 +40,7 @@ dependencies = {file = ["requirements.txt"]}
 
 
 [tool.bumpversion]
-current_version = "1.1.7"
+current_version = "1.1.8"
 commit = true
 tag = true
 

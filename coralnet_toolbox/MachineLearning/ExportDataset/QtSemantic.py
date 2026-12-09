@@ -10,8 +10,8 @@ from shapely.geometry import Polygon
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor
-from PyQt5.QtWidgets import (QGroupBox, QVBoxLayout, QLabel, QApplication, QCheckBox,
-                             QRadioButton)
+from PyQt5.QtWidgets import (QGroupBox, QVBoxLayout, QHBoxLayout, QLabel, QApplication,
+                             QCheckBox, QRadioButton, QComboBox)
 
 from coralnet_toolbox.MachineLearning.ExportDataset.QtBase import Base, COCO_NOT_FOR_TRAINING
 from coralnet_toolbox.MachineLearning.ExportDataset.export_dataset_utils import (
@@ -143,13 +143,77 @@ class Semantic(Base):
                          self.include_polygons_checkbox):
             checkbox.stateChanged.connect(self.refresh_structure)
 
-        layout.addWidget(self.include_masks_checkbox)
-        layout.addWidget(self.include_patches_checkbox)
+        layout.addLayout(self.create_patch_row())
         layout.addWidget(self.include_rectangles_checkbox)
         layout.addWidget(self.include_polygons_checkbox)
+        layout.addWidget(self.include_masks_checkbox)
 
         group_box.setLayout(layout)
         return group_box
+
+    PATCH_MODE_TOOLTIP = ("Whole patch: fill each patch's square with its label, as drawn.\n"
+                          "Point: write only the pixel at each patch's center,\n"
+                          "for training on sparse point labels.")
+
+    def create_patch_row(self):
+        """Include Patch Annotations, with how patches are drawn on the same line.
+
+        Kept to one row so the choice adds no height to the dialog. Neither
+        mode changes which annotations exist or what labels they carry, so
+        neither invalidates the index: only the rasterizing differs.
+        """
+        row = QHBoxLayout()
+        row.addWidget(self.include_patches_checkbox)
+
+        self.patch_mode_combo = QComboBox()
+        self.patch_mode_combo.addItem("as whole patch", "patch")
+        self.patch_mode_combo.addItem("as point", "points")
+        self.patch_mode_combo.setToolTip(self.PATCH_MODE_TOOLTIP)
+        row.addWidget(self.patch_mode_combo)
+        row.addStretch()
+
+        self.patch_mode_combo.currentIndexChanged.connect(self.update_patch_mode_options)
+        self.include_patches_checkbox.stateChanged.connect(self.update_patch_mode_options)
+        self.update_patch_mode_options()
+
+        return row
+
+    def patch_point_chosen(self):
+        """True when the dropdown says point, whatever the format."""
+        return (hasattr(self, 'patch_mode_combo')
+                and self.patch_mode_combo.currentData() == 'points')
+
+    def patch_point_mode(self):
+        """True when patches are exported as their center points.
+
+        COCO always gets whole patches: its option is greyed out, and a choice
+        made under YOLO is not carried across.
+        """
+        return self.patch_point_chosen() and self.export_format() != 'coco'
+
+    def update_patch_mode_options(self):
+        """Grey out and show the patch mode widgets to match the current choices.
+
+        Also shows the Background warning in Unlabeled Pixel Handling, which is
+        built after this group and so may not exist yet on the first call.
+        """
+        if not hasattr(self, 'patch_mode_combo'):
+            return
+
+        patches_on = self.include_patches_checkbox.isChecked()
+        is_coco = self.export_format() == 'coco'
+        editable = patches_on and not is_coco
+
+        self.patch_mode_combo.setEnabled(editable)
+        self.patch_mode_combo.setToolTip("COCO always exports whole patches." if is_coco
+                                         else self.PATCH_MODE_TOOLTIP)
+
+
+        warning = getattr(self, 'point_background_warning', None)
+        if warning is not None:
+            warning.setVisible(patches_on
+                               and self.patch_point_mode()
+                               and self.background_radio.isChecked())
 
     def update_annotation_type_checkboxes(self):
         """
@@ -200,8 +264,22 @@ class Semantic(Base):
         self.background_radio.setChecked(True) # Default to background for semantic segmentation
 
         layout.addWidget(self.ignore_radio)
-        layout.addWidget(self.background_radio)
-        
+
+        # Advice only: Background stays selectable with patches as points.
+        # On the Background radio's own line, so it adds no height.
+        self.point_background_warning = QLabel("⚠ Ignore is recommended for patches as points")
+        self.point_background_warning.setToolTip(
+            "With patches exported as points, Background trains every\n"
+            "unlabeled pixel - nearly all of the image - as background.")
+        self.point_background_warning.setStyleSheet("color: #b36b00;")
+        background_row = QHBoxLayout()
+        background_row.addWidget(self.background_radio)
+        background_row.addWidget(self.point_background_warning)
+        background_row.addStretch()
+        layout.addLayout(background_row)
+        self.background_radio.toggled.connect(self.update_patch_mode_options)
+        self.update_patch_mode_options()
+
         group_box.setLayout(layout)
         self.layout.addWidget(group_box)
         # Kept to grey out for COCO, which writes no unlabeled pixels at all
@@ -807,7 +885,9 @@ class Semantic(Base):
             'test': 'test/images',
             'nc': num_classes,
             'names': names_dict,
-            'masks_dir': 'masks'
+            'masks_dir': 'masks',
+            # Tells a reader the patch labels are sparse points, not squares
+            'patch_mode': 'points' if self.patch_point_mode() else 'patch',
         }
 
         with open(yaml_path, 'w') as f:
@@ -925,6 +1005,8 @@ class Semantic(Base):
     def on_export_format_changed(self):
         """Grey out Unlabeled Pixel Handling for COCO, which never writes unlabeled pixels."""
         self.unlabeled_group_box.setEnabled(self.export_format() != 'coco')
+        # COCO always exports whole patches
+        self.update_patch_mode_options()
         super().on_export_format_changed()
 
     def _unlabeled_encoding(self):
@@ -1077,7 +1159,15 @@ class Semantic(Base):
             index_offset = 1 if treat_as_background else 0
 
             output_mask = np.full((height, width), fill_value, dtype=np.uint8)
-            
+
+            # Point only: patches skip rasterize() and are stamped last, below
+            point_patches = []
+            if self.patch_point_mode():
+                point_patches = [a for a in vector_annotations
+                                 if a.__class__.__name__ == 'PatchAnnotation']
+                vector_annotations = [a for a in vector_annotations
+                                      if a.__class__.__name__ != 'PatchAnnotation']
+
             annotations_by_label = {}
             for annotation in vector_annotations:
                 label_code = annotation.label.short_label_code
@@ -1106,13 +1196,42 @@ class Semantic(Base):
                         )
 
                         output_mask = np.where(class_mask != fill_value, class_mask, output_mask)
-            
+
+            if point_patches:
+                self._stamp_patch_points(output_mask, point_patches, export_index, index_offset)
+
             return output_mask
             
         except Exception as e:
             print(f"Error rasterizing vector annotations for {image_path}: {e}")
             fill_val = 0 if (getattr(self, 'background_radio', None) and self.background_radio.isChecked()) else 255
             return np.full((height, width), fill_val, dtype=np.uint8)
+
+    def _stamp_patch_points(self, output_mask, patches, export_index, index_offset):
+        """Write each patch's center pixel with its class, in place.
+
+        The pixel is the one containing center_xy (floored); a center outside
+        the image is skipped. Drawn after every rasterized shape, so a point
+        wins where it overlaps one; where two points share a pixel, the later
+        one wins.
+
+        Args:
+            output_mask (np.ndarray): (height, width) uint8 mask, written in place.
+            patches (list): PatchAnnotations to stamp.
+            export_index (dict): Label code to 0-based export class index.
+            index_offset (int): Added to each class index (1 under Background).
+        """
+        height, width = output_mask.shape
+
+        for patch in patches:
+            class_index = export_index.get(patch.label.short_label_code)
+            if class_index is None:
+                continue
+
+            col = int(np.floor(patch.center_xy.x()))
+            row = int(np.floor(patch.center_xy.y()))
+            if 0 <= row < height and 0 <= col < width:
+                output_mask[row, col] = class_index + index_offset
 
     def _annotation_to_geometry(self, annotation):
         """

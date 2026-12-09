@@ -395,6 +395,14 @@ All dock windows (Annotation Window, Labels Window, Rasters Window, Confidence W
     - **Double click a row**: Opens that image and selects what the preview found on it, keeping the highlighted images
     - **Apply**: Makes the changes on every highlighted image as a single step, undone with <kbd>Ctrl</kbd> + <kbd>Z</kbd>
     - Polygons only: rectangles, patches and masks are left alone on both sides
+  - **Fitting tab**: Fit annotations to the objects inside them, filtered by label and verified status
+    - **Refit rectangles** (SAM): Shrinks or grows each rectangle to the object SAM finds inside it
+    - **Rectangles to polygons** (SAM): Replaces each rectangle with an unverified polygon traced from SAM's mask
+    - SAM operations need a model loaded in the SAM Deploy Predictor and are disabled without one
+    - A fit that spills outside its rectangle is added beside it, unverified, instead of replacing it; later runs
+      skip both until one is deleted
+    - **Polygons to rectangles**: Replaces each polygon with its bounding rectangle; needs no model
+    - Each run is a single step, undone with <kbd>Ctrl</kbd> + <kbd>Z</kbd>
   - Select images by highlighting them in the ImageWindow
 
 - **Set Image Scale**: Calibrate pixel-to-distance conversion

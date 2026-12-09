@@ -89,7 +89,8 @@ class ExportMaskAnnotations(QDialog):
 
         self.setWindowIcon(get_window_icon("mask.svg"))
         self.setWindowTitle("Export Annotations to Masks")
-        self.resize(850, 650)
+        # Height comes from fit_to_content on first show, from what the content needs
+        self.resize(850, 400)
 
         self.mask_mode = 'semantic'  # 'semantic', 'sfm', 'rgb', or 'overlay'
         self.rgb_background_color = QColor(0, 0, 0)
@@ -144,14 +145,22 @@ class ExportMaskAnnotations(QDialog):
 
         hint = self.sizeHint()
         width = max(self.width(), hint.width())
-        height = max(self.height(), hint.height())
 
-        # Never open larger than the screen can actually show
         screen = QApplication.screenAt(self.frameGeometry().center()) or QApplication.primaryScreen()
         if screen is not None:
-            available = screen.availableGeometry()
-            width = min(width, available.width() - 80)
-            height = min(height, available.height() - 80)
+            width = min(width, screen.availableGeometry().width() - 80)
+
+        # sizeHint wraps the text labels at the hint's own, narrower width, which
+        # overstates their height; ask for the height at the width actually used
+        if layout is not None and layout.hasHeightForWidth():
+            height = layout.totalHeightForWidth(width)
+        else:
+            height = hint.height()
+        height = max(height, self.minimumSizeHint().height())
+
+        # Never open larger than the screen can actually show
+        if screen is not None:
+            height = min(height, screen.availableGeometry().height() - 80)
 
         if (width, height) != (self.width(), self.height()):
             self.resize(width, height)
@@ -202,8 +211,7 @@ class ExportMaskAnnotations(QDialog):
         scroll_area.setWidgetResizable(True)
         scroll_area.setFrameShape(QScrollArea.NoFrame)
         scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll_area.setMinimumHeight(120)
-        scroll_area.setMaximumHeight(160)
+        scroll_area.setFixedHeight(120)
 
         # setWidgetResizable sizes the label from QLabel's word-wrap sizeHint heuristic, which
         # overshoots the real wrapped height and leaves dead space below the text. Pin the label
@@ -316,12 +324,33 @@ class ExportMaskAnnotations(QDialog):
         groupbox = QGroupBox("Annotations to Include")
         layout = QVBoxLayout()
         
+        info_text = QLabel(
+            "Select which types of annotations to include in the export. <b>Mask Annotations</b> serve as the base "
+            "layer, while vector annotations (patches, rectangles, polygons) are drawn on top. <b>'Include negative "
+            "samples'</b> exports masks for images without annotations."
+        )
+        info_text.setWordWrap(True)
+        info_text.setStyleSheet("color: #666;")
+        layout.addWidget(info_text)
+
         self.mask_checkbox = QCheckBox("Mask Annotations (Base Layer)")
         self.mask_checkbox.setChecked(True)
         self.mask_checkbox.setToolTip("Include manually painted mask annotations.\nThese form the base layer for all exports.")
         self.patch_checkbox = QCheckBox("Patch Annotations")
         self.patch_checkbox.setChecked(True)
-        self.patch_checkbox.setToolTip("Include point-based patch annotations.\nEach patch is converted to a circular region in the mask.")
+        self.patch_checkbox.setToolTip("Include point-based patch annotations.")
+
+        # How patches are drawn, on the checkbox's own line so it adds no height
+        self.patch_mode_combo = QComboBox()
+        self.patch_mode_combo.addItem("as whole patch", "patch")
+        self.patch_mode_combo.addItem("as point", "points")
+        self.patch_mode_combo.currentIndexChanged.connect(self.update_patch_mode_options)
+        self.patch_checkbox.stateChanged.connect(self.update_patch_mode_options)
+        patch_row = QHBoxLayout()
+        patch_row.addWidget(self.patch_checkbox)
+        patch_row.addWidget(self.patch_mode_combo)
+        patch_row.addStretch()
+
         self.rectangle_checkbox = QCheckBox("Rectangle Annotations")
         self.rectangle_checkbox.setChecked(True)
         self.rectangle_checkbox.setToolTip("Include bounding box rectangle annotations.\nEach rectangle is filled with the corresponding label value.")
@@ -332,21 +361,13 @@ class ExportMaskAnnotations(QDialog):
         self.include_negative_samples_checkbox.setChecked(True)
         self.include_negative_samples_checkbox.setToolTip("Export masks for images with NO annotations.\nUseful for training models to recognize negative examples.")
 
-        layout.addWidget(self.mask_checkbox)
-        layout.addWidget(self.patch_checkbox)
+        layout.addLayout(patch_row)
         layout.addWidget(self.rectangle_checkbox)
         layout.addWidget(self.polygon_checkbox)
+        layout.addWidget(self.mask_checkbox)
         layout.addWidget(self.include_negative_samples_checkbox)
-        
-        info_text = QLabel(
-            "Select which types of annotations to include in the export. <b>Mask Annotations</b> serve as the base "
-            "layer, while vector annotations (patches, rectangles, polygons) are drawn on top. <b>'Include negative "
-            "samples'</b> exports masks for images without annotations."
-        )
-        info_text.setWordWrap(True)
-        info_text.setStyleSheet("color: #666;")
-        layout.addWidget(info_text)
-        
+        layout.addStretch()
+
         groupbox.setLayout(layout)
         parent_layout.addWidget(groupbox)
 
@@ -364,8 +385,8 @@ class ExportMaskAnnotations(QDialog):
         header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         layout.addWidget(self.label_table)
         
+        # No stretches: the two buttons share the row's full width
         button_layout = QHBoxLayout()
-        button_layout.addStretch(1)
         self.move_up_button = QPushButton("▲ Move Up")
         self.move_down_button = QPushButton("▼ Move Down")
         self.move_up_button.clicked.connect(self.move_row_up)
@@ -375,16 +396,18 @@ class ExportMaskAnnotations(QDialog):
         self.label_table.itemSelectionChanged.connect(self.update_move_buttons)
         button_layout.addWidget(self.move_up_button)
         button_layout.addWidget(self.move_down_button)
-        button_layout.addStretch(1)
         layout.addLayout(button_layout)
         
+        # Kept short: this column sets the dialog's height. The full rule is in the tooltip.
         order_note = QLabel(
-            "<b>Rasterization Order:</b> Labels are painted in the order they appear in this table, "
-            "starting at the top row and working down. A label nearer the <b>bottom of the table</b> is "
-            "therefore painted over one nearer the top. Where two annotations overlap, the one whose "
-            "label sits further down the table is the one you will see. Use Move Up / Move Down to "
-            "reorder the rows; this is about row position, not the assigned mask value."
+            "<b>Rasterization Order:</b> rows are painted top to bottom, so a label lower in the "
+            "table is drawn over one above it."
         )
+        order_note.setToolTip(
+            "Labels are painted in the order they appear in this table, starting at the top row\n"
+            "and working down. Where two annotations overlap, the one whose label sits further\n"
+            "down the table is the one you will see. Use Move Up / Move Down to reorder the rows;\n"
+            "this is about row position, not the assigned mask value.")
         order_note.setStyleSheet("color: #666;")
         order_note.setWordWrap(True)
         layout.addWidget(order_note)
@@ -409,6 +432,27 @@ class ExportMaskAnnotations(QDialog):
     def _is_color_mode(self):
         """Return True for the modes that rasterize RGB colors rather than integer values."""
         return self.mask_mode in ('rgb', 'overlay')
+
+    PATCH_MODE_TOOLTIP = ("Whole patch: fill each patch's square with its label, as drawn.\n"
+                          "Point: write only the pixel at each patch's center,\n"
+                          "for training on sparse point labels.")
+
+    def patch_point_mode(self):
+        """True when patches are drawn as their center pixel.
+
+        Only the integer modes: a single pixel is invisible in Visualization
+        and Overlay, which are read by eye, so they always get whole patches.
+        """
+        return (self.patch_mode_combo.currentData() == 'points'
+                and not self._is_color_mode())
+
+    def update_patch_mode_options(self):
+        """Grey out the patch mode dropdown where it has no effect."""
+        is_color = self._is_color_mode()
+        self.patch_mode_combo.setEnabled(self.patch_checkbox.isChecked() and not is_color)
+        self.patch_mode_combo.setToolTip(
+            "Visualization and Overlay always draw whole patches." if is_color
+            else self.PATCH_MODE_TOOLTIP)
 
     def get_transparency_value(self):
         """Get the current transparency (0-255) from the Annotation Window slider."""
@@ -482,6 +526,7 @@ class ExportMaskAnnotations(QDialog):
             self.draw_instance_ids_checkbox.setToolTip(marker_tooltip)
             self.draw_label_tags_checkbox.setToolTip(marker_tooltip)
 
+        self.update_patch_mode_options()
         self.populate_label_table()
     
     def populate_label_table(self):
@@ -1066,8 +1111,16 @@ class ExportMaskAnnotations(QDialog):
 
     def draw_annotations_on_mask(self, mask, annotations, value):
         """Draw annotations on the mask."""
+        height, width = mask.shape[:2]
+        point_mode = self.patch_point_mode()
         for ann in annotations:
-            if isinstance(ann, (PatchAnnotation, RectangleAnnotation)):
+            if point_mode and isinstance(ann, PatchAnnotation):
+                # The pixel containing the center; a center off the image is skipped
+                col = int(np.floor(ann.center_xy.x()))
+                row = int(np.floor(ann.center_xy.y()))
+                if 0 <= row < height and 0 <= col < width:
+                    mask[row, col] = value
+            elif isinstance(ann, (PatchAnnotation, RectangleAnnotation)):
                 p1 = (int(ann.get_bounding_box_top_left().x()), int(ann.get_bounding_box_top_left().y()))
                 p2 = (int(ann.get_bounding_box_bottom_right().x()), int(ann.get_bounding_box_bottom_right().y()))
                 cv2.rectangle(mask, p1, p2, value, -1)
