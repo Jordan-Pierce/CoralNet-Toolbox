@@ -399,8 +399,9 @@ All dock windows (Annotation Window, Labels Window, Rasters Window, Confidence W
     - **Refit rectangles** (SAM): Shrinks or grows each rectangle to the object SAM finds inside it
     - **Rectangles to polygons** (SAM): Replaces each rectangle with an unverified polygon traced from SAM's mask
     - SAM operations need a model loaded in the SAM Deploy Predictor and are disabled without one
-    - A fit that spills outside its rectangle is added beside it, unverified, instead of replacing it; later runs
-      skip both until one is deleted
+    - **When they disagree** (the fit spills outside its rectangle): **Keep both for review** adds the fit beside
+      it, unverified, and later runs skip both until one is deleted; **Keep the original** drops the fit;
+      **Remove both** deletes the rectangle too
     - **Polygons to rectangles**: Replaces each polygon with its bounding rectangle; needs no model
     - Each run is a single step, undone with <kbd>Ctrl</kbd> + <kbd>Z</kbd>
   - Select images by highlighting them in the ImageWindow

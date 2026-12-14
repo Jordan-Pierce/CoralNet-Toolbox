@@ -45,11 +45,21 @@ VERIFIED_FILTERS = [
     ("Unverified only", lambda verified: not verified),
 ]
 
+# What to do with a fit that disagrees with its rectangle (fitting_ops.REVIEW):
+# (key, combo text, summary text)
+KEEP_BOTH = 'keep_both'
+KEEP_ORIGINAL = 'keep_original'
+REMOVE_BOTH = 'remove_both'
+DISAGREEMENTS = [
+    (KEEP_BOTH, "Keep both for review", "added beside the original for review"),
+    (KEEP_ORIGINAL, "Keep the original", "disagreed and were left alone"),
+    (REMOVE_BOTH, "Remove both", "disagreed and were removed"),
+]
+
 # Plain-language names for fitting_ops' actions, in the summary
 ACTION_TEXT = {
     fitting_ops.UPDATED: "changed",
     fitting_ops.UNCHANGED: "already fit",
-    fitting_ops.REVIEW: "added beside the original for review",
     fitting_ops.IGNORED: "left alone",
 }
 
@@ -133,6 +143,18 @@ class FittingOperationsTab(QWidget):
         self.description_label.setWordWrap(True)
         layout.addWidget(self.description_label)
 
+        form = QFormLayout()
+        self.disagree_combo = QComboBox()
+        for key, text, _summary in DISAGREEMENTS:
+            self.disagree_combo.addItem(text, key)
+        self.disagree_combo.setToolTip(
+            "A fit disagrees when it spills outside its rectangle, or changes it a lot.\n"
+            "Keep both: add the fit beside the rectangle, unverified, to check later.\n"
+            "Keep the original: leave the rectangle alone and drop the fit.\n"
+            "Remove both: delete the rectangle and drop the fit.")
+        form.addRow("When they disagree:", self.disagree_combo)
+        layout.addLayout(form)
+
         self.sam_button = QPushButton("Fit With SAM")
         self.sam_button.setToolTip("Run SAM on the matching rectangles of the highlighted images. "
                                    "Undo with Ctrl+Z.")
@@ -182,7 +204,7 @@ class FittingOperationsTab(QWidget):
             self.model_label.setText(f"Model: {name}")
         else:
             self.model_label.setText("Load a model in the SAM Deploy Predictor to use these.")
-        for widget in (self.operation_combo, self.description_label, self.sam_button):
+        for widget in (self.operation_combo, self.description_label, self.disagree_combo, self.sam_button):
             widget.setEnabled(loaded)
 
     def current_operation(self):
@@ -280,9 +302,12 @@ class FittingOperationsTab(QWidget):
             **self._style(template),
         )
 
-    def changes_for_fit(self, annotation, fit, operation):
+    def changes_for_fit(self, annotation, fit, operation, disagree=KEEP_BOTH):
         """``(removed, added)`` for one rectangle's fit."""
         copy_state = self.annotation_window._copy_annotation_state
+
+        if fit.action == fitting_ops.REVIEW and disagree != KEEP_BOTH:
+            return ([annotation] if disagree == REMOVE_BOTH else []), []
 
         if operation == REFIT:
             if fit.action == fitting_ops.UPDATED:
@@ -332,8 +357,13 @@ class FittingOperationsTab(QWidget):
             QMessageBox.information(self, "Nothing To Do",
                                     "None of the highlighted images have rectangles matching the filters.")
             return
+        disagree_index = max(self.disagree_combo.currentIndex(), 0)
+        disagree, _disagree_text, disagree_summary = DISAGREEMENTS[disagree_index]
+        warning = ""
+        if disagree == REMOVE_BOTH:
+            warning = "Rectangles whose fit disagrees with them will be deleted.\n\n"
         if not self.confirm(text, f"{text}: {total} rectangle(s) on {len(jobs)} image(s) with SAM?\n\n"
-                                  "This can be undone with Ctrl+Z."):
+                                  f"{warning}This can be undone with Ctrl+Z."):
             return
 
         settings = self.settings
@@ -368,7 +398,7 @@ class FittingOperationsTab(QWidget):
 
                 for rect, fit in zip(rects, fits):
                     counts[fit.action] += 1
-                    gone, new = self.changes_for_fit(rect, fit, operation)
+                    gone, new = self.changes_for_fit(rect, fit, operation, disagree)
                     removed.extend(gone)
                     added.extend(new)
                 progress_bar.update_progress()
@@ -387,7 +417,7 @@ class FittingOperationsTab(QWidget):
 
         if removed or added:
             self.annotation_window.replace_annotations(removed, added)
-        self.show_summary(text, counts, len(removed), len(added))
+        self.show_summary(text, counts, len(removed), len(added), disagree_summary)
 
     def run_bounds(self):
         """Replace the matching polygons with their bounding rectangles, as one undo step."""
@@ -429,11 +459,13 @@ class FittingOperationsTab(QWidget):
         self.main_window.status_bar.showMessage(
             f"Converted {len(added)} polygon(s) to rectangles on {len(jobs)} image(s).", 5000)
 
-    def show_summary(self, title, counts, removed, added):
+    def show_summary(self, title, counts, removed, added, review_text=DISAGREEMENTS[0][2]):
         """One short message with what happened to every rectangle."""
+        names = dict(ACTION_TEXT)
+        names[fitting_ops.REVIEW] = review_text
         lines = []
         for action, count in sorted(counts.items(), key=lambda item: -item[1]):
-            lines.append(f"{count} {ACTION_TEXT.get(action, action)}")
+            lines.append(f"{count} {names.get(action, action)}")
         text = "\n".join(lines) or "Nothing changed."
         self.main_window.status_bar.showMessage(
             f"{title}: removed {removed}, added {added} annotation(s).", 5000)
