@@ -401,7 +401,7 @@ All dock windows (Annotation Window, Labels Window, Rasters Window, Confidence W
     - SAM operations need a model loaded in the SAM Deploy Predictor and are disabled without one
     - **When they disagree** (the fit spills outside its rectangle): **Keep both for review** adds the fit beside
       it, unverified, and later runs skip both until one is deleted; **Keep the original** drops the fit;
-      **Remove both** deletes the rectangle too
+      **Keep the new one** replaces the rectangle with the fit, unverified; **Remove both** deletes the rectangle too
     - **Polygons to rectangles**: Replaces each polygon with its bounding rectangle; needs no model
     - Each run is a single step, undone with <kbd>Ctrl</kbd> + <kbd>Z</kbd>
   - Select images by highlighting them in the ImageWindow

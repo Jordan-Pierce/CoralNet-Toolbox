@@ -49,10 +49,12 @@ VERIFIED_FILTERS = [
 # (key, combo text, summary text)
 KEEP_BOTH = 'keep_both'
 KEEP_ORIGINAL = 'keep_original'
+KEEP_NEW = 'keep_new'
 REMOVE_BOTH = 'remove_both'
 DISAGREEMENTS = [
     (KEEP_BOTH, "Keep both for review", "added beside the original for review"),
     (KEEP_ORIGINAL, "Keep the original", "disagreed and were left alone"),
+    (KEEP_NEW, "Keep the new one", "disagreed and were replaced by the fit, unverified"),
     (REMOVE_BOTH, "Remove both", "disagreed and were removed"),
 ]
 
@@ -151,6 +153,7 @@ class FittingOperationsTab(QWidget):
             "A fit disagrees when it spills outside its rectangle, or changes it a lot.\n"
             "Keep both: add the fit beside the rectangle, unverified, to check later.\n"
             "Keep the original: leave the rectangle alone and drop the fit.\n"
+            "Keep the new one: replace the rectangle with the fit, unverified.\n"
             "Remove both: delete the rectangle and drop the fit.")
         form.addRow("When they disagree:", self.disagree_combo)
         layout.addLayout(form)
@@ -306,33 +309,35 @@ class FittingOperationsTab(QWidget):
         """``(removed, added)`` for one rectangle's fit."""
         copy_state = self.annotation_window._copy_annotation_state
 
-        if fit.action == fitting_ops.REVIEW and disagree != KEEP_BOTH:
+        if fit.action == fitting_ops.REVIEW and disagree in (KEEP_ORIGINAL, REMOVE_BOTH):
             return ([annotation] if disagree == REMOVE_BOTH else []), []
+
+        def build():
+            if operation == REFIT:
+                new = self.rectangle_from_box(fit.box, annotation)
+            else:
+                new = self.polygon_from_fit(fit.polygon, annotation)
+            copy_state(annotation, new)
+            return new
+
+        if fit.action == fitting_ops.REVIEW:
+            # Disagreeing fits are always unverified, whichever one is kept
+            new = build()
+            self._as_prediction(new, annotation, fit.score)
+            if disagree == KEEP_NEW:
+                return [annotation], [new]
+            self._link(new, annotation, fit)
+            return [], [new]
 
         if operation == REFIT:
             if fit.action == fitting_ops.UPDATED:
-                new = self.rectangle_from_box(fit.box, annotation)
-                copy_state(annotation, new)
-                return [annotation], [new]
-            if fit.action == fitting_ops.REVIEW:
-                new = self.rectangle_from_box(fit.box, annotation)
-                copy_state(annotation, new)
-                self._as_prediction(new, annotation, fit.score)
-                self._link(new, annotation, fit)
-                return [], [new]
+                return [annotation], [build()]
             return [], []
 
         if fit.action in (fitting_ops.UPDATED, fitting_ops.UNCHANGED):
-            new = self.polygon_from_fit(fit.polygon, annotation)
-            copy_state(annotation, new)
+            new = build()
             self._as_prediction(new, annotation, fit.score)
             return [annotation], [new]
-        if fit.action == fitting_ops.REVIEW:
-            new = self.polygon_from_fit(fit.polygon, annotation)
-            copy_state(annotation, new)
-            self._as_prediction(new, annotation, fit.score)
-            self._link(new, annotation, fit)
-            return [], [new]
         return [], []
 
     # ------------------------------------------------------------------------------------------------------------------
