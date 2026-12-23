@@ -20,6 +20,13 @@ The band is the whole feature. Its one setting is ``ignore_conf``, the teacher
 score at which a region enters it: :data:`IGNORE_CONF` (0.25, the value it was
 measured with) unless the user sets PU Threshold in a dialog.
 
+Images the user has finished are left out of it. Active Learning passes the
+ones marked complete or negative as ``complete_images``: nothing on them is
+unknown, so whatever the teacher sees there unboxed is a false positive, and it
+stays background. The same goes for a single box a person has deleted: a teacher
+box on that spot is a known false positive, so it stays background as well. Active
+Learning's dataset carries those boxes in the batch, under ``rejected``.
+
 Scope: the anchor-based v8 detection loss, and the instance segmentation loss
 built on top of it. ``v8SegmentationLoss`` subclasses ``v8DetectionLoss`` and
 reaches its classification term through the same
@@ -163,6 +170,8 @@ from ultralytics.utils.tal import make_anchors
 from ultralytics.utils.torch_utils import unwrap_model
 from ultralytics.utils import LOGGER, RANK
 
+from coralnet_toolbox.dino import dino_layer_indices
+
 
 # The defaults are the validated configuration. All but one are constants rather
 # than dialog fields on purpose: every one of them was swept, and anything exposed
@@ -187,6 +196,19 @@ EMA_DECAY = 0.999
 DEDUP_IOU = 0.30        # an ignore box this close to a GT box is redundant
 MAX_TEACHER_DET = 300   # NMS cap per image, so the band is bounded in dense frames
 WARMUP_FRACTION = 0.12  # GT-only epochs before the teacher is worth listening to
+REJECT_IOU = 0.50       # a teacher box this close to a rejected one is the same mistake
+
+# A DINO model waits longer and is held to fewer regions. Only its backbone is
+# pretrained: the layers that place boxes start from random weights, where a YOLO
+# checkpoint starts from trained ones. After 12% of the epochs they were still
+# guessing, and the band protected the guesses: on dinov2_small the regions left
+# out went from 15 to 100 per image in one epoch and mAP50 fell from 0.048 to
+# 0.018 (30 epochs, one run). With these two values, rounds 3 and 4 of a warm-started
+# loop on the same images trained normally at 1 to 2 regions per image. Rounds 1 and
+# 2 ran at PU Threshold 0.5, where no region reached the band, so a first round at
+# the default threshold is not measured.
+DINO_WARMUP_FRACTION = 0.5
+DINO_MAX_TEACHER_DET = 15  # per image, the most confident ones
 
 # The extra checkpoint a PU run leaves beside best.pt: the epoch that recalled
 # best, rather than the epoch that scored best. Ultralytics selects best.pt on
@@ -221,8 +243,9 @@ PU_FAMILIES = "YOLOv3u, YOLOv5u, YOLOv8, YOLOv9, YOLO11, YOLO12 or DINOv2"
 # benchmark behind the tooltips' claims used YOLO models, so the note says so.
 PU_MODELS_NOTE = ("Works with: YOLOv3u, YOLOv5u, YOLOv8, YOLOv9, YOLO11, YOLO12 and\n"
                   "DINOv2, for detection and for instance segmentation (-seg).\n"
-                  "PU has been measured on YOLO models only. It runs the same way with\n"
-                  "DINOv2, but how much it helps there has not been measured.\n"
+                  "PU has been measured on YOLO models only. With DINOv2 it starts\n"
+                  "halfway through the epochs and leaves out at most 15 regions per image,\n"
+                  "because the layers that place its boxes start untrained.\n"
                   "Not available for: RT-DETR, YOLOv10, YOLO26 (yolo26-seg included).")
 
 # The PU Threshold tooltip, the same in both dialogs.
@@ -246,16 +269,17 @@ MAX_LINEAGE = 16
 # ----------------------------------------------------------------------------------------------------------------------
 
 
-def pu_warmup_epochs(epochs):
+def pu_warmup_epochs(epochs, dino=False):
     """Ground-truth-only epochs before the ignore band switches on.
 
     An untrained teacher's confident regions are noise, and excluding noise from
-    the loss is worse than leaving it as background, so PU waits.
+    the loss is worse than leaving it as background, so PU waits. A DINO model
+    waits longer; see DINO_WARMUP_FRACTION.
     """
-    return max(1, int(WARMUP_FRACTION * int(epochs)))
+    return max(1, int((DINO_WARMUP_FRACTION if dino else WARMUP_FRACTION) * int(epochs)))
 
 
-def pu_close_mosaic(epochs):
+def pu_close_mosaic(epochs, dino=False):
     """The ``close_mosaic`` that leaves every PU-active epoch mosaic-free.
 
     Mosaic hands the model four images stitched into one canvas. The student
@@ -270,7 +294,7 @@ def pu_close_mosaic(epochs):
     number of epochs from the end of warmup onward.
     """
     epochs = int(epochs)
-    return max(0, epochs - pu_warmup_epochs(epochs))
+    return max(0, epochs - pu_warmup_epochs(epochs, dino))
 
 
 def supports_pu(model):
@@ -499,7 +523,7 @@ class _PUIgnoreBand:
     is_pu_criterion = True  # read by the trainer's callbacks
 
     def __init__(self, model, *args, ignore_conf=IGNORE_CONF, dedup_iou=DEDUP_IOU,
-                 max_teacher_det=MAX_TEACHER_DET, **kwargs):
+                 max_teacher_det=MAX_TEACHER_DET, complete_images=(), **kwargs):
         # *args/**kwargs pass tal_topk and tal_topk2 through to whichever loss
         # this is mixed into, so neither subclass has to restate that signature.
         super().__init__(model, *args, **kwargs)
@@ -508,6 +532,8 @@ class _PUIgnoreBand:
         self.ignore_conf = ignore_conf
         self.dedup_iou = dedup_iou
         self.max_teacher_det = max_teacher_det
+        # Image paths, as the dataset spells them, that the band never touches.
+        self.complete_images = frozenset(complete_images or ())
         # Totals for the epoch in progress. The trainer copies them into
         # last_ignore_count at the epoch boundary and zeroes them, so the
         # reported figure always describes one whole epoch.
@@ -572,6 +598,12 @@ class _PUIgnoreBand:
         A teacher box sitting on a box the human already drew tells us nothing
         we do not know, and excluding its surroundings would only weaken a
         region that is correctly labelled.
+
+        A complete image gets none. im_file names the whole sample because
+        mosaic is off for every epoch the band is on (pu_close_mosaic).
+
+        A teacher box on a spot where a person deleted one is dropped too, so
+        the spot stays background.
         """
         imgs = batch["img"]
         b, _, ih, iw = imgs.shape
@@ -580,9 +612,13 @@ class _PUIgnoreBand:
         per_img = self._teacher_boxes(imgs)
         gt_idx = batch["batch_idx"].to(device).view(-1)
         gt_boxes_n = batch["bboxes"].to(device)  # normalized xywh
+        paths = batch["im_file"] if self.complete_images else None
+        rejected = batch.get("rejected")  # per image, normalized xyxy
 
         out = [None] * b
         for i in range(b):
+            if paths is not None and paths[i] in self.complete_images:
+                continue
             boxes = per_img[i]
             if boxes.numel() == 0:
                 continue
@@ -596,6 +632,10 @@ class _PUIgnoreBand:
                 gt_xyxy[:, 3] = (gt_i_n[:, 1] + gt_i_n[:, 3] / 2) * ih
                 boxes = boxes[self._box_iou_matrix(boxes, gt_xyxy).max(dim=1).values
                               < self.dedup_iou]
+
+            if rejected is not None and len(rejected[i]) and boxes.numel():
+                wrong = rejected[i].to(device) * torch.tensor([iw, ih, iw, ih], device=device)
+                boxes = boxes[self._box_iou_matrix(boxes, wrong).max(dim=1).values < REJECT_IOU]
 
             if boxes.numel():
                 out[i] = boxes
@@ -884,11 +924,12 @@ class _PUTrainer:
 
     Passed to ``model.train(trainer=...)``, which is Ultralytics' own hook for
     this, so everything else about the run -- dataset class, callbacks, saving,
-    validation, early stopping -- is untouched. Its one setting is the band's
-    threshold, ``pu_ignore_conf``, taken as a constructor argument because
-    Ultralytics builds the trainer itself from the class it is handed, as
+    validation, early stopping -- is untouched. Its settings are the band's
+    threshold, ``pu_ignore_conf``, and the images it leaves alone,
+    ``pu_complete_images``, taken as constructor arguments because Ultralytics
+    builds the trainer itself from the class it is handed, as
     ``trainer(overrides=..., _callbacks=...)``, and refuses any key it does not
-    know in ``overrides``. A caller that wants another threshold hands it
+    know in ``overrides``. A caller that sets either hands it
     ``functools.partial(trainer, pu_ignore_conf=...)``. Everything else is the
     constants at the top of this module, the validated values.
 
@@ -901,7 +942,7 @@ class _PUTrainer:
 
     pu_loss_cls = None  # set by the concrete trainers below
 
-    def __init__(self, *args, pu_ignore_conf=None, **kwargs):
+    def __init__(self, *args, pu_ignore_conf=None, pu_complete_images=(), **kwargs):
         if pu_ignore_conf is None:
             pu_ignore_conf = IGNORE_CONF
         pu_ignore_conf = float(pu_ignore_conf)
@@ -910,13 +951,15 @@ class _PUTrainer:
         if not 0.0 < pu_ignore_conf < 1.0:
             raise ValueError(f"PU Threshold must be between 0 and 1 (got {pu_ignore_conf}).")
         self.pu_ignore_conf = pu_ignore_conf
+        self.pu_complete_images = tuple(pu_complete_images or ())
         super().__init__(*args, **kwargs)
 
     def _setup_train(self):
         super()._setup_train()
 
-        self.pu_warmup = pu_warmup_epochs(self.epochs)
         student = unwrap_model(self.model)
+        dino = bool(dino_layer_indices(student))
+        self.pu_warmup = pu_warmup_epochs(self.epochs, dino)
 
         self.teacher = deepcopy(student).eval()
         for p in self.teacher.parameters():
@@ -926,7 +969,9 @@ class _PUTrainer:
         # The optimizer step count the teacher last followed; see _pu_update_teacher.
         self._pu_seen_steps = self._pu_optimizer_steps()
 
-        criterion = self.pu_loss_cls(student, ignore_conf=self.pu_ignore_conf)
+        criterion = self.pu_loss_cls(student, ignore_conf=self.pu_ignore_conf,
+                                     max_teacher_det=DINO_MAX_TEACHER_DET if dino else MAX_TEACHER_DET,
+                                     complete_images=self.pu_complete_images)
         criterion.teacher = self.teacher
         # Ultralytics builds the criterion lazily on the first loss call and
         # caches it here, so assigning it now is what swaps the loss.
@@ -959,6 +1004,12 @@ class _PUTrainer:
                         f"(GT only), ignore_conf={self.pu_ignore_conf}"
                         + ("" if self.pu_ignore_conf == IGNORE_CONF else f" (default {IGNORE_CONF})")
                         + f", ema_decay={EMA_DECAY}.")
+            if dino:
+                LOGGER.info(f"PU: this is a DINO model, so the band waits until halfway and "
+                            f"leaves out at most {DINO_MAX_TEACHER_DET} regions per image.")
+            if self.pu_complete_images:
+                LOGGER.info(f"PU: {len(self.pu_complete_images)} images are marked complete or "
+                            f"negative, so the band leaves them alone.")
             LOGGER.info(f"PU: early stopping waits for fitness AND recall to stall "
                         f"(patience={self.stopper.patience}), because mAP50-95 alone "
                         f"is the metric PU trades away.")

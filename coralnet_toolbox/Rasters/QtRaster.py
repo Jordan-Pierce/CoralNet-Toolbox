@@ -31,6 +31,10 @@ from coralnet_toolbox.utilities import normalize_z_unit
 
 warnings.filterwarnings("ignore", category=rasterio.errors.NotGeoreferencedWarning)
 
+# What Active Learning can say about a whole image (Raster.task_marks)
+MARK_COMPLETE = 'complete'
+MARK_NEGATIVE = 'negative'
+
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Classes
@@ -129,6 +133,17 @@ class Raster(QObject):
         # re-imported, and never migrates between rounds. Only a split the user
         # pinned by hand is stored here.
         self.split_override = None
+
+        # What a person said about the whole image, per Active Learning task:
+        # {'detect': 'complete'} once everything on it is boxed, 'negative' when
+        # there is nothing to find. Written by RasterTableModel.set_task_mark.
+        self.task_marks = {}
+
+        # Predictions a person deleted here because they were wrong:
+        # {annotation id: [label code, x1, y1, x2, y2]}, in pixels. Active
+        # Learning does not propose them again, and PU Dataset counts them as
+        # background. Written by AnnotationWindow.remember_rejected.
+        self.rejected_predictions = {}
 
         # UI state and table information
         self.checkbox_state = False
@@ -1383,6 +1398,10 @@ class Raster(QObject):
         # recomputed from the path and would just be noise in the project file.
         if self.split_override is not None:
             raster_data['state']['split_override'] = self.split_override
+        if self.task_marks:
+            raster_data['state']['task_marks'] = dict(self.task_marks)
+        if self.rejected_predictions:
+            raster_data['state']['rejected_predictions'] = dict(self.rejected_predictions)
         # Canonical raster type for project files (backwards-compatible with legacy 'type')
         raster_data['raster_type'] = self.raster_type
         
@@ -1457,6 +1476,8 @@ class Raster(QObject):
         state = raster_dict.get('state', {})
         self.checkbox_state = state.get('checkbox_state', False)
         self.split_override = state.get('split_override', None)
+        self.task_marks = dict(state.get('task_marks') or {})
+        self.rejected_predictions = dict(state.get('rejected_predictions') or {})
 
         # Work areas
         work_areas_list = raster_dict.get('work_areas', [])

@@ -44,6 +44,8 @@ import datetime
 import numpy as np
 import yaml
 
+import torch
+
 import ultralytics.data.build as detection_build
 from ultralytics.data.dataset import YOLODataset
 
@@ -110,6 +112,11 @@ TASK_SHAPE_NAMES = {
 }
 
 SUPPORTED_TASKS = tuple(TASK_ANNOTATION_TYPES)
+
+# The class a rejected prediction carries through augmentation, so it is moved
+# and flipped with the image like any other box. SplitRejected takes it out again
+# before a batch is built: nothing ever trains on this class.
+REJECTED_CLASS = -1
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -230,6 +237,30 @@ def group_images_by_split(image_paths, train_ratio, val_ratio, overrides=None):
 # ----------------------------------------------------------------------------------------------------------------------
 
 
+class SplitRejected:
+    """Transform: move the rejected predictions out of an augmented sample's objects.
+
+    They end up under 'rejected' as normalized xyxy boxes, one tensor per image,
+    which is where PUDetection looks for them. Runs after the augmentations and
+    before the sample is formatted, so everything later sees the user's own
+    annotations and nothing else.
+    """
+
+    def __call__(self, labels):
+        instances = labels["instances"]
+        rejected = labels["cls"].reshape(-1) == REJECTED_CLASS
+
+        boxes = instances[rejected]
+        boxes.convert_bbox("xyxy")
+        height, width = labels["img"].shape[:2]
+        boxes.normalize(width, height)
+
+        labels["rejected"] = torch.from_numpy(boxes.bboxes.astype(np.float32)).reshape(-1, 4)
+        labels["instances"] = instances[~rejected]
+        labels["cls"] = labels["cls"][~rejected]
+        return labels
+
+
 class InMemoryRecords:
     """Images and labels served from a registry instead of from a directory.
 
@@ -295,7 +326,32 @@ class InMemoryRecords:
                 "normalized": record["normalized"],
                 "bbox_format": record["bbox_format"],
             })
+            if "rejected" in record:
+                labels[-1]["rejected"] = record["rejected"].copy()
         return labels
+
+    def update_labels_info(self, label):
+        """Send an image's rejected predictions through augmentation with its objects."""
+        rejected = label.pop("rejected", None)
+        if rejected is not None:
+            label["bboxes"] = np.concatenate([label["bboxes"], rejected])
+            label["cls"] = np.concatenate([
+                label["cls"], np.full((len(rejected), 1), REJECTED_CLASS, dtype=label["cls"].dtype)])
+            if self.use_segments:
+                # A segmentation sample is warped by its outlines, one per box.
+                x, y, w, h = (rejected[:, i:i + 1] for i in range(4))
+                corners = np.stack([np.hstack([x - w / 2, y - h / 2]), np.hstack([x + w / 2, y - h / 2]),
+                                    np.hstack([x + w / 2, y + h / 2]), np.hstack([x - w / 2, y + h / 2])],
+                                   axis=1)
+                label["segments"] = list(label["segments"]) + list(corners)
+        return super().update_labels_info(label)
+
+    def build_transforms(self, hyp=None):
+        transforms = super().build_transforms(hyp)
+        if any("rejected" in label for label in self.labels):
+            # Just before the last one, which formats the sample for the batch.
+            transforms.insert(len(transforms.transforms) - 1, SplitRejected())
+        return transforms
 
 
 class InMemoryYOLODataset(InMemoryRecords, YOLODataset):
@@ -420,7 +476,7 @@ def _bbox_from_polygon(values):
 
 
 def build_records(image_paths, annotations_by_image, label_to_index, task, dimensions_for,
-                  negatives=()):
+                  negatives=(), rejected_by_image=None):
     """Build Ultralytics label dicts for one split.
 
     The geometry conversion is delegated to the annotations' own
@@ -442,6 +498,9 @@ def build_records(image_paths, annotations_by_image, label_to_index, task, dimen
         task (str): 'detect' or 'segment'.
         dimensions_for (callable): image path -> (height, width).
         negatives (collection): Paths allowed to produce an empty record.
+        rejected_by_image (dict, optional): image path -> [[x1, y1, x2, y2], ...] in
+            pixels, the predictions a person deleted there. Only PU training
+            reads them; see PUDetection.
 
     Returns:
         list: One label dict per image that produced at least one object -- or
@@ -504,6 +563,12 @@ def build_records(image_paths, annotations_by_image, label_to_index, task, dimen
             "bbox_format": "xywh",
         })
 
+        rejected = (rejected_by_image or {}).get(image_path)
+        if rejected:
+            boxes = np.asarray(rejected, dtype=np.float32).reshape(-1, 4) / [width, height, width, height]
+            records[-1]["rejected"] = np.hstack([
+                (boxes[:, :2] + boxes[:, 2:]) / 2, boxes[:, 2:] - boxes[:, :2]]).astype(np.float32)
+
     return records
 
 
@@ -556,6 +621,10 @@ class InPlaceDataset:
     def negative_count(self, split):
         """Images in this split that train as background, carrying no objects."""
         return sum(1 for record in self.records_by_split.get(split, []) if not len(record["cls"]))
+
+    def rejected_count(self, split):
+        """Rejected predictions this split counts as background."""
+        return sum(len(record.get("rejected", ())) for record in self.records_by_split.get(split, []))
 
     def summary(self):
         """One line describing what a run would train on."""

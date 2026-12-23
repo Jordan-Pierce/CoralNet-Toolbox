@@ -288,6 +288,9 @@ class TrainModelWorker(QThread):
         # The ignore band's threshold (PU Threshold), or None for the default.
         # Ours too, popped in pre_run and handed to the PU trainer in _train.
         self.pu_ignore_conf = None
+        # Images the band leaves alone because nothing on them is unlabeled
+        # (Active Learning's Mark Complete and Mark Negative). Ours too.
+        self.pu_complete_images = ()
         # Stop on the union of fitness and recall rather than fitness alone
         # (PUDetection.UnionEarlyStopping). Ours too, popped in pre_run. A PU
         # run installs that stopper itself, so this matters for the others.
@@ -335,6 +338,7 @@ class TrainModelWorker(QThread):
             # Private flags; must not reach model.train() either
             self.pu_dataset = bool(self.params.pop('pu_dataset', False))
             self.pu_ignore_conf = self.params.pop('pu_ignore_conf', None)
+            self.pu_complete_images = tuple(self.params.pop('pu_complete_images', None) or ())
             self.union_stopping = bool(self.params.pop('union_stopping', False))
             # The dropdown names a community model by its yaml's file name, which
             # ultralytics cannot find on its own; hand it the full path.
@@ -509,7 +513,8 @@ class TrainModelWorker(QThread):
 
         if 'close_mosaic' not in self.params:
             epochs = int(self.params.get('epochs', 100))
-            self.params['close_mosaic'] = pu_close_mosaic(epochs)
+            dino = bool(dino_freeze_list(self.model.model))
+            self.params['close_mosaic'] = pu_close_mosaic(epochs, dino)
             print(f"PU: mosaic disabled from epoch "
                   f"{epochs - self.params['close_mosaic'] + 1} on, so the teacher "
                   f"never scores a collage.")
@@ -593,11 +598,13 @@ class TrainModelWorker(QThread):
             # trainer, so a PU run differs from a normal one by this argument and
             # nothing else -- same dataset class, callbacks, saving and validation.
             trainer = self.pu_trainer if self.pu_dataset else None
-            if trainer is not None and self.pu_ignore_conf is not None:
-                # Ultralytics builds the trainer itself, so PU Threshold travels
-                # as a constructor argument rather than a training parameter,
+            if trainer is not None:
+                # Ultralytics builds the trainer itself, so PU's settings travel
+                # as constructor arguments rather than training parameters,
                 # which it would refuse as unknown.
-                trainer = functools.partial(trainer, pu_ignore_conf=float(self.pu_ignore_conf))
+                trainer = functools.partial(trainer,
+                                            pu_ignore_conf=self.pu_ignore_conf,
+                                            pu_complete_images=self.pu_complete_images)
             self.model.train(**self.params, device=self.device, trainer=trainer)
 
             # Post-run cleanup

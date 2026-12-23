@@ -1540,6 +1540,12 @@ class Annotation(QObject):
         except Exception:
             pass
         
+    def predicted_code(self) -> str | None:
+        """Short code of the label a model was most confident in, or None without a prediction."""
+        if not self.machine_confidence:
+            return None
+        return max(self.machine_confidence, key=self.machine_confidence.get).short_label_code
+
     def update_machine_confidence(self, prediction: dict, from_import: bool = False):
         """Update annotation with machine-generated confidence scores."""
         if not prediction:

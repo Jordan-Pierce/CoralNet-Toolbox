@@ -19,6 +19,7 @@ from coralnet_toolbox.QtBaseCanvas import BaseCanvas, phantom_group_key
 from coralnet_toolbox.Annotations import (
     PatchAnnotation,
     PolygonAnnotation,
+    MultiPolygonAnnotation,
     RectangleAnnotation,
     MaskAnnotation,
 )
@@ -4534,17 +4535,52 @@ class AnnotationWindow(BaseCanvas, MorphologicalMixin):
                     pass
                 self.viewport().update()
 
-    def delete_annotations(self, annotations, record_action=True):
-        """Delete a list of annotations (Ultimate Bulk Optimization)."""
+    def remember_rejected(self, annotations):
+        """Note the predictions among these as wrong, on their images.
+
+        A box or polygon counts if a model proposed it and nobody confirmed it,
+        or if it was parked as Review.
+        """
+        raster_manager = self.main_window.image_window.raster_manager
+        for ann in annotations:
+            if not isinstance(ann, (RectangleAnnotation, PolygonAnnotation, MultiPolygonAnnotation)):
+                continue
+            parked = ann.label is not None and ann.label.short_label_code == 'Review'
+            code = ann.predicted_code()
+            if code is None or (ann.verified and not parked):
+                continue
+            raster = raster_manager.get_raster(ann.image_path)
+            if raster is None or raster.raster_type != 'ImageRaster':
+                continue
+            raster.rejected_predictions[ann.id] = [code] + [round(float(v), 1) for v in ann.cropped_bbox]
+
+    def forget_rejected(self, annotations):
+        """Take back remember_rejected for these annotations."""
+        raster_manager = self.main_window.image_window.raster_manager
+        for ann in annotations:
+            raster = raster_manager.get_raster(ann.image_path)
+            if raster is not None:
+                raster.rejected_predictions.pop(ann.id, None)
+
+    def delete_annotations(self, annotations, record_action=True, rejected=False):
+        """Delete a list of annotations (Ultimate Bulk Optimization).
+
+        `rejected` is for a person deleting what they picked: the predictions
+        among them are remembered as wrong. Everything else that clears
+        annotations leaves it off, because clearing is not judging.
+        """
         if not annotations:
             return
+
+        if rejected:
+            self.remember_rejected(annotations)
 
         QApplication.setOverrideCursor(Qt.WaitCursor)
         
         # 1. Record the action stack once
         if record_action:
             try:
-                self.action_stack.push(DeleteAnnotationsAction(self, list(annotations)))
+                self.action_stack.push(DeleteAnnotationsAction(self, list(annotations), rejected))
             except Exception:
                 pass
 
@@ -4619,8 +4655,11 @@ class AnnotationWindow(BaseCanvas, MorphologicalMixin):
         self.viewport().update()
         QApplication.restoreOverrideCursor()
 
-    def delete_selected_annotations(self):
-        """Delete all currently selected annotations in a single batch."""
+    def delete_selected_annotations(self, rejected=True):
+        """Delete all currently selected annotations in a single batch.
+
+        Predictions among them are remembered as wrong unless `rejected` is False.
+        """
         # Start with canvas-visible selected annotations (current image)
         selected_set = {ann.id: ann for ann in self.selected_annotations}
 
@@ -4641,7 +4680,7 @@ class AnnotationWindow(BaseCanvas, MorphologicalMixin):
         # Unselect them first to clean up confidence window connections
         self.unselect_annotations()
         # Call the bulk delete method to trigger the optimized viewer slots
-        self.delete_annotations(selected_annotations)
+        self.delete_annotations(selected_annotations, rejected=rejected)
 
     def delete_label_annotations(self, label):
         """Delete all annotations with the specified label (Bulk Optimized)."""

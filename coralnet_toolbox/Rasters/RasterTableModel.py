@@ -4,7 +4,9 @@ from typing import Any, List, Optional
 from PyQt5.QtCore import Qt, QAbstractTableModel, QModelIndex, pyqtSignal
 from PyQt5.QtGui import QFont, QColor, QBrush
 
+from coralnet_toolbox.Icons import get_icon
 from coralnet_toolbox.Rasters import RasterManager
+from coralnet_toolbox.Rasters.QtRaster import MARK_COMPLETE, MARK_NEGATIVE
 from coralnet_toolbox.Rasters.extracted_images import active_set
 
 
@@ -20,6 +22,7 @@ class RasterTableModel(QAbstractTableModel):
     # Signals
     rowsChanged = pyqtSignal()  # Emitted when rows are highlighted/unhighlighted
     checkboxStateChanged = pyqtSignal(str, bool)  # Image path, new checkbox state
+    taskMarkChanged = pyqtSignal(str)  # Image path whose Active Learning mark changed
     
     # Column indices
     CHECKBOX_COL = 0
@@ -48,6 +51,7 @@ class RasterTableModel(QAbstractTableModel):
         # True between beginRemoveRows and endRemoveRows; the view's selection
         # changes then, and highlight writes must wait for the removal to end
         self.removing_rows = False
+        self._mark_icons = {}  # Built on first use; data() asks on every paint
 
         self.column_headers = ["\u2713", "Z", "#", "Image"]
         
@@ -80,6 +84,27 @@ class RasterTableModel(QAbstractTableModel):
         'VideoRaster': "Video",
     }
 
+    # Active Learning marks: (icon, colour) beside the image name, and the words
+    # the tooltip uses. Complete wins when an image carries both.
+    MARK_ICONS = {
+        MARK_COMPLETE: ("complete.svg", "#3fae6d"),
+        MARK_NEGATIVE: ("negative.svg", "#9aa0a6"),
+    }
+    MARK_TASK_NAMES = {'detect': "Detection", 'segment': "Segmentation"}
+
+    def _mark_icon(self, marks: dict):
+        for mark, (name, colour) in self.MARK_ICONS.items():
+            if mark in marks.values():
+                if mark not in self._mark_icons:
+                    self._mark_icons[mark] = get_icon(name, tint=colour)
+                return self._mark_icons[mark]
+        return None
+
+    @classmethod
+    def _marks_text(cls, marks: dict) -> str:
+        return ", ".join(f"{mark.capitalize()} for {cls.MARK_TASK_NAMES.get(task, task)}"
+                         for task, mark in sorted(marks.items()))
+
     @classmethod
     def _raster_type_name(cls, raster) -> str:
         raster_type = getattr(raster, 'raster_type', '')
@@ -111,6 +136,10 @@ class RasterTableModel(QAbstractTableModel):
             elif index.column() == self.ANNOTATION_COUNT_COL:
                 return str(raster.annotation_count)
                 
+        elif role == Qt.DecorationRole:
+            if index.column() == self.FILENAME_COL and raster.task_marks:
+                return self._mark_icon(raster.task_marks)
+
         elif role == Qt.TextAlignmentRole:
             return Qt.AlignCenter
         
@@ -186,6 +215,9 @@ class RasterTableModel(QAbstractTableModel):
                     f"<b>Annotations:</b> {'Yes' if raster.has_annotations else 'No'}",
                     f"<b>Predictions:</b> {'Yes' if raster.has_predictions else 'No'}"
                 ])
+
+                if raster.task_marks:
+                    tooltip_parts.append(f"<b>Marked:</b> {self._marks_text(raster.task_marks)}")
 
                 if raster.has_work_areas():
                     tooltip_parts.append(f"<b>Work Areas:</b> {raster.count_work_items()}")
@@ -511,6 +543,32 @@ class RasterTableModel(QAbstractTableModel):
         raster.checkbox_state = state
         self.update_raster_data(path)
         self.checkboxStateChanged.emit(path, state)
+        return True
+
+    def set_task_mark(self, path: str, task: str, mark: Optional[str]) -> bool:
+        """Mark an image complete or negative for one task, or clear it with None.
+
+        The one place marks are written, so the row and the Marked filters
+        always hear about it.
+
+        Args:
+            path (str): Image path being marked
+            task (str): 'detect' or 'segment'
+            mark (str | None): MARK_COMPLETE, MARK_NEGATIVE, or None
+
+        Returns:
+            bool: True if the mark actually changed
+        """
+        raster = self.raster_manager.get_raster(path)
+        if raster is None or raster.task_marks.get(task) == mark:
+            return False
+
+        if mark is None:
+            del raster.task_marks[task]
+        else:
+            raster.task_marks[task] = mark
+        self.update_raster_data(path)
+        self.taskMarkChanged.emit(path)
         return True
 
     def update_raster_data(self, path: str):

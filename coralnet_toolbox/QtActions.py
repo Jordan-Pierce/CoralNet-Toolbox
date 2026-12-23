@@ -123,16 +123,24 @@ class AddAnnotationsAction(Action):
 
 
 class DeleteAnnotationsAction(Action):
-    """Delete multiple annotations (undo by re-adding them in bulk)."""
+    """Delete multiple annotations (undo by re-adding them in bulk).
 
-    def __init__(self, annotation_window, annotations):
+    With `rejected`, the predictions among them are remembered as wrong, and
+    undoing the deletion takes that back.
+    """
+
+    def __init__(self, annotation_window, annotations, rejected=False):
         self.annotation_window = annotation_window
         self.annotations = annotations
+        self.rejected = rejected
 
     def do(self):
-        self.annotation_window.delete_annotations(self.annotations, record_action=False)
+        self.annotation_window.delete_annotations(self.annotations, record_action=False,
+                                                  rejected=self.rejected)
 
     def undo(self):
+        if self.rejected:
+            self.annotation_window.forget_rejected(self.annotations)
         # FIX: Just call add_annotations; the updated logic in 
         # AnnotationWindow will handle the visual restoration.
         self.annotation_window.add_annotations(self.annotations, record_action=False)

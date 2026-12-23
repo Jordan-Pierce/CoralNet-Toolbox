@@ -471,32 +471,61 @@ All dock windows (Annotation Window, Labels Window, Rasters Window, Confidence W
   - You can also review from the session window: **Previous** / **Next** walk what is
     waiting, least confident first, opening each image and centring the annotation.
     **Mark Verified** confirms it; **Mark as Review** parks anything you cannot judge yet
+  - **Deleting a prediction says it was wrong.** Rounds do not propose that label on that
+    spot again, and with **PU Dataset** on the spot counts as background. If something real
+    is there with the wrong label or a poor outline, correct it instead of deleting it.
+    Deleted predictions are saved with the project. Undo takes one back, and **Unmark**
+    offers to forget all of them on an image
+    - To clear predictions without judging them, raise the uncertainty threshold and press
+      **Re-run Predictions**
   - An image with no annotations is left out of training: one nobody has annotated yet
     is not empty. To teach the model an image has nothing on it, highlight it in the
     Rasters Window (or open it) and press **Mark Negative** on the **Session** tab. It
-    then trains as a **background** image, and rounds do not predict on it. **Unmark
-    Negative** takes the mark off. Marks last for the session; **New Session** clears them
+    then trains as a **background** image, and rounds do not predict on it
+  - When every object on an image is annotated, press **Mark Complete**. Anything left
+    without an annotation then counts as real background, even with **PU Dataset** on, and
+    rounds stop predicting on the image. A prediction that lands on it later puts the mark
+    on hold until you confirm or delete it
+  - Once 10 validation images are complete, rounds are scored on those alone. On an
+    unfinished image, finding an object nobody has annotated yet counts as a mistake, so
+    scores read lower than the model deserves. Filter the Rasters Window by **Validation**
+    to find the images to finish; the Training Data panel shows how many you have
+  - Marks are saved with the project and shown beside the image name in the Rasters
+    Window. **Unmark** takes one off
   - **Image Budget**: how many un-reviewed images a round predicts on. Most of it goes to
     images with nothing on them and the rest to images you have already worked on, so a
     round looks for new objects and checks itself where you are annotating
-  - A round skips the image open on the canvas, images marked negative, and images
-    already carrying predictions you have not reviewed; a round that finds nothing tells you which. **Re-run
+  - A round skips the image open on the canvas, images marked negative or complete, and
+    images already carrying predictions you have not reviewed; a round that finds nothing tells you which. **Re-run
     Predictions** predicts again at the current thresholds without training, which is the
     only way a threshold change takes effect before the next round. It reads the **Image
     Budget** as it stands, so raising the budget first reaches images the last round did
     not, and lowering it trims the least promising of its picks
   - **Auto Train** starts the next round on its own once every included label has gained
     the given number of newly confirmed annotations
+  - **Warm Start** sets what each round starts from:
+    - **Off** (default): the model you chose, every round
+    - **Full Rate**: the best round so far, at the normal learning rate. Use it while the
+      model is still learning, which is usual for DINO models
+    - **Fine Tune**: the best round so far, at a tenth of that rate. Use it once the model
+      has settled
+  - **Weights** sets which epoch of a round is kept:
+    - **Best Epoch** (default): the one that scored highest on the validation images
+    - **Last Epoch**: the final one. Safer when validation has few annotations, or many
+      objects nobody has labeled, because the highest score is then partly luck
   - A round's model is kept only if it beat the best round before it, so predictions and
     **Deploy Model** always use the best model rather than the newest. The **Rounds**
     table reports mAP50 and mAP50-95, and **Change** is the column to read: it is blank
-    when a round trained on different labels and is not comparable
+    when a round trained on different labels and is not comparable. Rounds scored on
+    complete images are marked **(complete)** and only compared with each other, so the
+    first of them is always kept
   - **PU Dataset** (Detect only) trains the project as positive-unlabeled: regions you
     have not boxed are treated as unknown rather than as background, so the model is not
     taught to ignore objects nobody has reached yet. It usually lowers mAP while raising
     recall, so PU rounds are marked **(PU)** and only compared with other PU rounds. Best
     on medium or larger models at large image sizes; not available for RT-DETR, YOLOv10
-    or YOLO26
+    or YOLO26. With DINOv2 it starts halfway through the epochs and leaves out at most 15
+    regions per image, because the layers that place its boxes start untrained
   - **Stop** ends a running round after the current epoch, keeping what it trained
   - **New Session** forgets the rounds and starts over, and offers to clear out round
     folders left on disk. **Save Session** copies the best model, its results and a
@@ -1066,6 +1095,8 @@ Multi-select filters and search bars to control which images are displayed:
   - **Has Predictions**: Show images with model predictions
   - **Has Annotations**: Show images with annotations
   - **No Annotations**: Show images without annotations
+  - **Marked Complete** / **Marked Negative**: Show images marked in Active Learning
+  - **Validation**: Show the images Active Learning scores rounds on
 - **Search Images**: Filter by filename or file path substring
 - **Search Labels**: Filter by annotation label name (shows images containing that label)
 

@@ -44,7 +44,8 @@ class ImageFilter(QObject):
                       require_unverified: bool = False,
                       selected_paths: List[str] = None,
                       use_threading: bool = False,
-                      callback: Callable = None) -> List[str]:
+                      callback: Callable = None,
+                      allowed_paths: Optional[Set[str]] = None) -> List[str]:
         """
         Filter images based on various criteria.
 
@@ -62,6 +63,8 @@ class ImageFilter(QObject):
             selected_paths (List[str]): List of paths to filter from
             use_threading (bool): Whether to use multithreading
             callback (Callable): Optional callback function to call when filtering is complete
+            allowed_paths (Set[str], optional): Only show paths in this set; unlike
+                selected_paths, an empty set shows nothing
 
         Returns:
             List[str]: List of filtered image paths
@@ -78,6 +81,7 @@ class ImageFilter(QObject):
             require_checked,
             require_unverified,
             allowed_raster_types is not None,
+            allowed_paths is not None,
             selected_paths,
         ]):
             result = self.raster_manager.image_paths.copy()
@@ -93,14 +97,14 @@ class ImageFilter(QObject):
                 search_text, search_label, require_annotations,
                 require_no_annotations, require_predictions, require_mask,
                 allowed_raster_types, require_z_channel, require_checked,
-                require_unverified, selected_paths, callback
+                require_unverified, selected_paths, callback, allowed_paths
             )
         else:
             return self._filter_images_sync(
                 search_text, search_label, require_annotations,
                 require_no_annotations, require_predictions, require_mask,
                 allowed_raster_types, require_z_channel, require_checked,
-                require_unverified, selected_paths, callback
+                require_unverified, selected_paths, callback, allowed_paths
             )
 
     def _filter_images_sync(self,
@@ -115,7 +119,8 @@ class ImageFilter(QObject):
                             require_checked: bool,
                             require_unverified: bool,
                             selected_paths: List[str],
-                            callback: Callable = None) -> List[str]:
+                            callback: Callable = None,
+                            allowed_paths: Optional[Set[str]] = None) -> List[str]:
         """
         Filter images synchronously.
         
@@ -139,7 +144,8 @@ class ImageFilter(QObject):
             require_z_channel=require_z_channel,
             require_checked=require_checked,
             require_unverified=require_unverified,
-            selected_paths=selected_paths
+            selected_paths=selected_paths,
+            allowed_paths=allowed_paths
         )
         
         # Sort the filtered paths
@@ -165,7 +171,8 @@ class ImageFilter(QObject):
                                require_checked: bool,
                                require_unverified: bool,
                                selected_paths: List[str],
-                               callback: Callable = None) -> List[str]:
+                               callback: Callable = None,
+                               allowed_paths: Optional[Set[str]] = None) -> List[str]:
         """
         Filter images using multiple threads.
         
@@ -195,7 +202,9 @@ class ImageFilter(QObject):
                 # Skip if not in selected paths
                 if selected_lookup is not None and path not in selected_lookup:
                     continue
-                    
+                if allowed_paths is not None and path not in allowed_paths:
+                    continue
+
                 # Get raster from manager
                 raster = self.raster_manager.get_raster(path)
                 if not raster:

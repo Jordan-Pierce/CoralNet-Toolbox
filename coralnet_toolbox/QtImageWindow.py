@@ -16,6 +16,7 @@ from coralnet_toolbox.Rasters import RasterManager
 from coralnet_toolbox.Rasters import ImageFilter
 from coralnet_toolbox.Rasters import RasterTableModel
 from coralnet_toolbox.Rasters import extracted_images
+from coralnet_toolbox.Rasters.QtRaster import MARK_COMPLETE, MARK_NEGATIVE
 
 from coralnet_toolbox.Z import ZImportDialog
 
@@ -509,10 +510,13 @@ class ImageWindow(QWidget):
         self.filter_combo.addItem("Has Mask")
         self.filter_combo.addItem("No Annotations")
         self.filter_combo.addItem("Needs Review")
+        self.filter_combo.addItem("Marked Complete")
+        self.filter_combo.addItem("Marked Negative")
+        self.filter_combo.addItem("Validation")
         self.filter_combo.setCurrentIndex(-1)
         self.filter_combo.filterChanged.connect(self.schedule_filter)
         self.filter_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.filter_combo.setToolTip("Filter images by type (Image, Ortho, Video), Z-channel presence, predictions, annotation status, mask presence, checked state, and highlight state.\nSelect multiple filters to apply all criteria.\nNeeds Review shows images carrying annotations nobody has confirmed yet, which is where model predictions land.")
+        self.filter_combo.setToolTip("Filter images by type (Image, Ortho, Video), Z-channel presence, predictions, annotation status, mask presence, checked state, and highlight state.\nSelect multiple filters to apply all criteria.\nNeeds Review shows images carrying annotations nobody has confirmed yet, which is where model predictions land.\nMarked Complete and Marked Negative show images marked in Active Learning.\nValidation shows the images Active Learning scores rounds on.")
 
         # Setup filter/search controls
         self.search_layout.addRow("Filters:", self.filter_combo)
@@ -575,6 +579,7 @@ class ImageWindow(QWidget):
         self.table_model = RasterTableModel(self.raster_manager, self)
         self.tableView.setModel(self.table_model)
         self.table_model.checkboxStateChanged.connect(self.on_checkbox_state_changed)
+        self.table_model.taskMarkChanged.connect(self.on_task_mark_changed)
         
         # Interactive on the fixed-content columns lets the user drag-resize
         # them; the Image column stays Stretch so it always absorbs whatever
@@ -1141,6 +1146,11 @@ class ImageWindow(QWidget):
         """
         if "Checked" in self.filter_combo.get_checked_items():
             self.schedule_filter()
+
+    def on_task_mark_changed(self, _path: str):
+        """Re-filter when a mark changes while a Marked filter is on."""
+        if any(name in self.filter_combo.get_checked_items() for name in self.MARK_FILTERS):
+            self.schedule_filter()
             
     #
     # Public methods
@@ -1434,6 +1444,33 @@ class ImageWindow(QWidget):
             # Scroll to the index
             self.tableView.scrollTo(index, QTableView.PositionAtCenter)
             
+    # Filter name -> the Active Learning mark it asks for
+    MARK_FILTERS = {"Marked Complete": MARK_COMPLETE, "Marked Negative": MARK_NEGATIVE}
+
+    def active_learning_paths(self, checked_filters):
+        """Images passing the Marked Complete, Marked Negative and Validation filters.
+
+        None when none of them is on, so an empty set means that nothing passes.
+        """
+        marks = [mark for name, mark in self.MARK_FILTERS.items() if name in checked_filters]
+        validation = "Validation" in checked_filters
+        if not marks and not validation:
+            return None
+
+        if validation:
+            # Imported on use: Active Learning imports this module's neighbours
+            from coralnet_toolbox.MachineLearning.ActiveLearning.QtBase import round_split
+
+        paths = set()
+        for path in self.raster_manager.image_paths:
+            raster = self.raster_manager.get_raster(path)
+            if raster is None or not all(mark in raster.task_marks.values() for mark in marks):
+                continue
+            if validation and round_split(path, raster) != 'val':
+                continue
+            paths.add(path)
+        return paths
+
     def filter_images(self, use_threading: bool = True):
         """Filter images based on current criteria."""
         # Get filter criteria
@@ -1482,7 +1519,8 @@ class ImageWindow(QWidget):
             require_checked=require_checked,
             require_unverified=needs_review,
             selected_paths=highlighted_paths,
-            use_threading=use_threading
+            use_threading=use_threading,
+            allowed_paths=self.active_learning_paths(checked_filters)
         )
         
     def update_current_image_index_label(self):
@@ -1758,11 +1796,8 @@ class ImageWindow(QWidget):
                 lambda: self.remove_feature_map_highlighted_images()
             )
 
-        # Active Learning review-state and Training Split pin used to be set from
-        # bulk actions here. Pulled out: setting them from a raster list decoupled
-        # from any open session let them drift out of sync with what the session
-        # actually knew about. Stubbed in the Active Learning workflow instead --
-        # see ActiveLearning/QtBase.py -- to be wired up later.
+        # Marking images complete or negative is Active Learning's (see
+        # ActiveLearning/QtBase.py); this window only shows and filters by marks.
 
         context_menu.addSeparator()
 

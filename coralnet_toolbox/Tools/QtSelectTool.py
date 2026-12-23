@@ -1042,7 +1042,7 @@ class SelectTool(Tool):
                 pass
         except Exception:
             # Fallback to previous behavior if something fails
-            self.annotation_window.delete_selected_annotations()
+            self.annotation_window.delete_selected_annotations(rejected=False)
             for new_anno in new_annotations:
                 self.annotation_window.add_annotation_from_tool(new_anno)
 

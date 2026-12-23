@@ -277,7 +277,8 @@ class RasterManager(QObject):
                            require_z_channel: bool = False,
                            require_checked: bool = False,
                            require_unverified: bool = False,
-                           selected_paths: List[str] = None) -> List[str]:
+                           selected_paths: List[str] = None,
+                           allowed_paths: Optional[Set[str]] = None) -> List[str]:
         """
         Get a filtered list of image paths based on criteria.
 
@@ -293,6 +294,8 @@ class RasterManager(QObject):
             require_checked (bool): If True, must have its checkbox ticked
             require_unverified (bool): If True, must have annotations awaiting review
             selected_paths (list): Only include paths from this list
+            allowed_paths (Set[str], optional): Only include paths in this set;
+                an empty set matches nothing
             
         Returns:
             list: Filtered list of image paths
@@ -308,7 +311,9 @@ class RasterManager(QObject):
             # Skip if not in selected paths
             if selected_lookup is not None and path not in selected_lookup:
                 continue
-                
+            if allowed_paths is not None and path not in allowed_paths:
+                continue
+
             raster = self.rasters[path]
             
             # Check if raster matches filter criteria

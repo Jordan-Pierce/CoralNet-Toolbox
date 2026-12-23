@@ -25,8 +25,13 @@ Three rules matter more than the rest:
     in this dialog, and then trains as background. Unannotated does not mean
     empty: most of a project is unannotated because nobody has got to it yet,
     and training that as empty teaches the model to miss what is there --
-    starting with the images the next round predicts on. The marks are kept on
-    this dialog, not the raster, and rounds never predict on a marked image.
+    starting with the images the next round predicts on.
+
+An image carries at most one mark per task: **negative**, there is nothing on it,
+or **complete**, everything on it is annotated. Rounds predict on neither. What a
+complete image leaves unannotated is real background, so PU's ignore band stays
+off it, and once enough validation images are complete rounds are scored on those
+alone, rather than on images where a correct find counts as a mistake.
 
 The dialog is modeless. That is load-bearing rather than a preference: Previous
 and Next move the canvas from one waiting annotation to the next, and the review
@@ -45,12 +50,14 @@ below 1047. Setup is what you decide before the first round; Session is what
 changes as rounds run. Train and the ready line sit outside both, since a Train
 button that disappears when you switch tabs would be worse than the height was.
 
-A session is ephemeral. Round history, the frozen class order and the images
-marked negative live for as long as the application does and are not written
-into the project file. That is a decision rather than an omission: the history
-describes one sitting's experiment, and a negative mark that outlived it would
-make a mistaken one permanent -- an image training as empty in every future
-session with nothing on screen to explain why.
+A session is ephemeral. Round history and the frozen class order live for as
+long as the application does and are not written into the project file: the
+history describes one sitting's experiment. Marks are not the session's. They say
+something about the image, so they are saved with it (Raster.task_marks), and the
+Rasters Window shows and filters by them, which is what keeps a mistaken one from
+training quietly in every later session. A prediction the user deletes is saved
+the same way (Raster.rejected_predictions): rounds do not propose it again, and
+with PU Dataset on its spot stays background.
 
 Scope: detection and instance segmentation, plain image rasters. See
 ACTIVE_LEARNING_PLAN.md.
@@ -67,6 +74,8 @@ import datetime
 import statistics
 
 import numpy as np
+import torch
+from torchvision.ops import box_iou
 
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QBrush, QColor, QFont
@@ -87,11 +96,13 @@ from coralnet_toolbox.MachineLearning.TrainModel.QtBase import TrainModelWorker
 from coralnet_toolbox.MachineLearning.PUDetection import (IGNORE_CONF, IGNORE_CONF_MAX,
                                                          IGNORE_CONF_MIN, PU_MODELS_NOTE,
                                                          PU_THRESHOLD_NOTE, PU_TRAINERS,
+                                                         REJECT_IOU,
                                                          pu_alternative,
                                                          pu_supported_model,
                                                          pu_unavailable_tooltip)
 from coralnet_toolbox.MachineLearning.TrainModel.ModelCatalog import ModelPicker, default_model, model_families
 
+from coralnet_toolbox.Rasters.QtRaster import MARK_COMPLETE, MARK_NEGATIVE
 from coralnet_toolbox.Rasters.extracted_images import has_active_set
 from coralnet_toolbox.Results.ResultsProcessor import ResultsProcessor
 
@@ -117,6 +128,22 @@ TASK_LABELS = {'detect': "Detection", 'segment': "Segmentation"}
 # Test column always read zero: there was never anything to put in it.
 TRAIN_RATIO = 0.80
 VAL_RATIO = 1.0 - TRAIN_RATIO
+
+# Once this many validation images are marked complete, rounds are scored on
+# those alone. With fewer, one odd image would decide which model is kept.
+MIN_COMPLETE_VAL = 10
+
+
+def round_split(image_path, raster):
+    """'train' or 'val' for an image rounds can use, None for one they cannot.
+
+    The Rasters Window's Validation filter asks this, so it agrees with rounds.
+    """
+    if getattr(raster, 'raster_type', '') != 'ImageRaster' or has_active_set(raster):
+        return None
+    return InPlaceTraining.assign_split(image_path, TRAIN_RATIO, VAL_RATIO,
+                                        getattr(raster, 'split_override', None))
+
 
 # The parameters the Train Model dialog sends, with the same defaults, so a
 # round trains the same way a manual run would. Hardcoded for now; the dialog
@@ -178,16 +205,51 @@ TRAINING_DEFAULTS = {
 # off its peak (val mAP50-95 down 0.07 to 0.11 by epoch 3, scripts/PU_Testbed.py
 # on african-wildlife) and needed most of the round to climb back, so its best
 # epoch was routinely epoch 1, early stopping ended it at epoch 11, and it was
-# set aside. So a warm round fine-tunes: no warmup, and a tenth of the rate a
-# first round starts at. Measured on the same round 2s, three seeds each of
+# set aside. So Fine Tune has no warmup and a tenth of the rate a first round
+# starts at. Measured on the same round 2s, three seeds each of
 # yolov8n and yolo11n: adopted 6 of 6 (was 1 of 6) and better than round 1 on
 # clean test 6 of 6 (was 1 of 6). Three tenths, tried on yolo11n, also fixed
 # the stall but gained less and took longer.
+#
+# All of that is about a model that had converged. One that had not learns less at
+# a tenth of the rate: from an unfinished round 1 at mAP50 0.39, the next round
+# reached 0.65 with Fine Tune, 0.75 at the full rate and 0.52 cold (a small YOLO
+# on synthetic images, one seed). Full Rate is for that case: the best round's
+# weights, on exactly a first round's schedule. It is the likely one for a DINO
+# model, whose detection head starts untrained; that was not measured.
 WARM_START_LR_SCALE = 0.1
+
+WARM_START_OFF, WARM_START_FULL, WARM_START_FINE = "Off", "Full Rate", "Fine Tune"
+
+WARM_START_OPTIONS = (
+    (WARM_START_OFF,
+     "Every round trains from the model above."),
+    (WARM_START_FULL,
+     "Continue from the best round, at a first round's learning rate.\n"
+     "For a model that is still learning, such as a DINO model in its first rounds."),
+    (WARM_START_FINE,
+     "Continue from the best round, at a tenth of that rate and with no warmup.\n"
+     "For a model that has settled. One that has not learns less this way."),
+)
+
+# Which epoch a round keeps. Best Epoch is the default. It is chosen by the
+# validation score, though, and on few or partly labeled validation boxes the top
+# score is partly luck: on 114 of them (dinov2_small, 232 training images) the
+# last epoch beat the best one in 3 of 3 rounds on a separate set of 3,348 boxes,
+# by 0.01 to 0.02 mAP50.
+WEIGHTS_BEST, WEIGHTS_LAST = "Best Epoch", "Last Epoch"
+
+WEIGHTS_OPTIONS = (
+    (WEIGHTS_BEST,
+     "The epoch that scored highest on the validation images (best.pt)."),
+    (WEIGHTS_LAST,
+     "The final epoch (last.pt). Safer when validation has few annotations, or many\n"
+     "objects nobody has labeled: the highest score is then partly luck."),
+)
 
 
 def warm_start_schedule(params, class_count):
-    """The parameters a warm-started round fine-tunes with, as overrides.
+    """The parameters a Fine Tune round trains with, as overrides.
 
     Ultralytics' 'auto' optimizer ignores lr0, so a scaled rate needs the choice
     made here instead: AdamW at the rate auto fits to the class count, which is
@@ -508,28 +570,23 @@ class SessionResetPrompt(QDialog):
     in the application, so removing them is the default.
     """
 
-    def __init__(self, rounds, negatives, mine, mine_count, stale, stale_count, parent=None):
+    def __init__(self, rounds, mine, mine_count, stale, stale_count, parent=None):
         super().__init__(parent)
         self.setWindowTitle("New Session")
         self.setWindowIcon(get_window_icon("coralnet.svg"))
 
         layout = QVBoxLayout(self)
 
-        discarded = []
         if rounds:
-            discarded.append(f"{rounds} round{'s' if rounds != 1 else ''} of history")
-        if negatives:
-            discarded.append(f"the negative mark on {negatives} image"
-                             f"{'s' if negatives != 1 else ''}")
-        summary = ", ".join(discarded) if discarded else "nothing yet -- no rounds have run"
+            summary = (f"Discards {rounds} round{'s' if rounds != 1 else ''} of history and the "
+                       f"best model this session produced.")
+        else:
+            summary = "No rounds have run yet, so there is nothing to discard."
 
         heading = QLabel(
-            f"<b>Start a new session?</b><br><br>"
-            f"Discards {summary}, and the best model this session produced.<br><br>"
-            f"Your annotations are untouched -- including predictions waiting for "
-            f"review and everything you have confirmed. Images marked negative are "
-            f"unmarked, because marks belong to the session and are not saved with "
-            f"the project.")
+            f"<b>Start a new session?</b><br><br>{summary}<br><br>"
+            f"Your annotations are untouched, including predictions waiting for review. "
+            f"Images marked negative or complete stay marked.")
         heading.setWordWrap(True)
         layout.addWidget(heading)
 
@@ -647,13 +704,9 @@ class Base(QDialog):
         # instead of landing on the same emptiest handful every time.
         self.predicted_ever = set()
 
-        # Images the user marked negative for this dialog's task: the only
-        # unannotated images that train, as background, and ones no round
-        # predicts on. Set with Mark Negative and nowhere else. Kept here rather
-        # than on the raster, and never saved: a mistaken mark written into the
-        # project would train the image as empty in every future session with
-        # nothing on screen to say why.
-        self.negative_paths = set()
+        # How many images marked complete count towards each split, from the
+        # last recount. Only for saying so; the plan is what a round uses.
+        self.complete_counts = {'train': 0, 'val': 0}
 
         # Why images were passed over by the last acquisition pass, so a round
         # that predicted on nothing can say what it skipped rather than leaving
@@ -861,6 +914,19 @@ class Base(QDialog):
         self.warning_label.setVisible(False)
         layout.addWidget(self.warning_label)
 
+        # What rounds are scored on, once anything is marked complete.
+        self.complete_label = QLabel("")
+        self.complete_label.setWordWrap(True)
+        self.complete_label.setStyleSheet(f"color: {app_theme.TEXT_SECONDARY_COLOR.name()};")
+        self.complete_label.setToolTip(
+            "On an image that is not finished, finding something nobody has annotated yet\n"
+            "counts as a mistake, so scores read lower than the model deserves.\n"
+            "Complete images do not have that problem. Unfinished validation images sit\n"
+            "out rather than train, so finishing them later stays fair.\n"
+            "Filter the Rasters Window by Validation to find the images to finish.")
+        self.complete_label.setVisible(False)
+        layout.addWidget(self.complete_label)
+
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.setToolTip("Re-read the project and recount what would be trained on.")
         self.refresh_button.clicked.connect(lambda: self.refresh_dataset(quiet=False))
@@ -902,22 +968,34 @@ class Base(QDialog):
         model_row.addWidget(self.browse_model_button)
         layout.addRow("Model:", model_row)
 
-        self.warm_start_combo = bool_combo(
-            False,
-            "Start each round from the best weights any round has produced so far,\n"
-            "which makes later rounds much cheaper. A warm round fine-tunes rather\n"
-            "than retrains: no warmup, and a tenth of the learning rate.\n"
-            "Off by default, so a round trains on the full first-run schedule: a\n"
-            "fine-tune rate this low has been seen to stall a round on its own.\n"
-            "False trains from the model above every round. That is not training from\n"
-            "scratch: a .pt file is a COCO-pretrained checkpoint, so a cold round still\n"
-            "begins with a backbone that has seen a million photographs.\n"
-            "Either way, a round that scores worse than the best one is recorded and\n"
-            "set aside -- predictions and Deploy keep using the best model, not the\n"
-            "newest -- so a cold round can leave the application behaving exactly as\n"
-            "it did before. The best model still predicts onto the next images, so\n"
-            "the round after a set aside one has new confirmations to learn from.")
+        self.warm_start_combo = QComboBox()
+        for text, tooltip in WARM_START_OPTIONS:
+            self.warm_start_combo.addItem(text)
+            self.warm_start_combo.setItemData(self.warm_start_combo.count() - 1, tooltip,
+                                              Qt.ToolTipRole)
+        self.warm_start_combo.setToolTip(
+            "What each round starts from.\n"
+            "Off: the model above, every round. That is not from scratch, since a .pt\n"
+            "file is already pretrained.\n"
+            "Full Rate: the best round so far, at the normal learning rate. Use it while\n"
+            "the model is still learning, which is usual for DINO models.\n"
+            "Fine Tune: the best round so far, at a tenth of that rate with no warmup.\n"
+            "Use it once the model has settled.\n"
+            "Whichever you choose, a round that scores worse than the best one is set\n"
+            "aside. The best model stays deployed and makes the next predictions.")
         layout.addRow("Warm Start:", self.warm_start_combo)
+
+        self.weights_combo = QComboBox()
+        for text, tooltip in WEIGHTS_OPTIONS:
+            self.weights_combo.addItem(text)
+            self.weights_combo.setItemData(self.weights_combo.count() - 1, tooltip, Qt.ToolTipRole)
+        self.weights_combo.setToolTip(
+            "Which epoch's weights a round keeps, predicts with and deploys.\n"
+            "Best Epoch: the one that scored highest on the validation images.\n"
+            "Last Epoch: the final one. Safer when validation has few annotations, or\n"
+            "many objects nobody has labeled: the highest score is then partly luck.\n"
+            "Rounds are compared only with rounds that kept the same one.")
+        layout.addRow("Weights:", self.weights_combo)
 
         group_box.setLayout(layout)
         return group_box
@@ -957,7 +1035,10 @@ class Base(QDialog):
             "real objects sit unlabeled in images that count as fully reviewed. A copy\n"
             "of the model that trails it closely marks regions it is fairly confident\n"
             "about, and where you drew nothing those are dropped from the loss instead\n"
-            "of teaching the model that nothing is there. Your labels are never added to.\n\n"
+            "of teaching the model that nothing is there. Your labels are never added to.\n"
+            "Images marked complete or negative are left out of this: on those,\n"
+            f"anything not {unlabeled} really is background. So is the spot of a wrong\n"
+            "prediction you deleted.\n\n"
             "Costs a forward pass per batch and a second copy of the model in memory,\n"
             "about 1.5 times the training time, and turns mosaic off for the epochs it\n"
             "is active.\n\n"
@@ -1147,8 +1228,8 @@ class Base(QDialog):
         self.save_combo = bool_combo(
             TRAINING_DEFAULTS['save'],
             "Save checkpoints during training.\n"
-            "The round needs this: best.pt is what warm start, prediction and Deploy\n"
-            "all read. Set to False and a round trains and then produces nothing.")
+            "The round needs this: the saved weights are what warm start, prediction and\n"
+            "Deploy all read. Set to False and a round trains and then produces nothing.")
         layout.addRow("Save:", self.save_combo)
 
         self.save_period_spinbox = QSpinBox()
@@ -1219,7 +1300,7 @@ class Base(QDialog):
             "those groups are chosen to be as unalike as possible, so a budget of ten is\n"
             "not spent on ten pictures of the same thing.\n"
             "Images already carrying predictions you have not reviewed are skipped, and\n"
-            "so are images marked negative and the image open on the canvas.")
+            "so are images marked negative or complete and the image open on the canvas.")
         layout.addRow("Image Budget:", self.budget_spinbox)
 
         self.auto_train_combo = bool_combo(
@@ -1400,9 +1481,8 @@ class Base(QDialog):
 
         # Past a separator because these answer for a whole image rather than
         # for the annotation the four keys are on, and stay enabled when the
-        # queue is empty. The one place an image is marked negative: the Image
-        # Window's context menu used to offer it, and marks set there with no
-        # session open drifted away from what the session knew.
+        # queue is empty. The one place an image is marked: the Rasters Window
+        # only shows the marks and filters by them.
         separator = QFrame()
         separator.setFrameShape(QFrame.VLine)
         separator.setFrameShadow(QFrame.Sunken)
@@ -1419,11 +1499,24 @@ class Base(QDialog):
         self.mark_negative_button.clicked.connect(self.mark_images_negative)
         button_layout.addWidget(self.mark_negative_button)
 
-        self.unmark_negative_button = QPushButton("Unmark Negative")
-        self.unmark_negative_button.setToolTip(
-            "Take the negative mark off the highlighted images (or the open image).")
-        self.unmark_negative_button.clicked.connect(self.unmark_images_negative)
-        button_layout.addWidget(self.unmark_negative_button)
+        self.mark_complete_button = QPushButton("Mark Complete")
+        self.mark_complete_button.setToolTip(
+            f"Say that every object on the image is {self.drawn_word()}. Marks the images\n"
+            "highlighted in the Rasters Window (or the open image, if none are highlighted).\n"
+            "Whatever is left on it then counts as real background, even with PU Dataset\n"
+            "on, and rounds do not predict on it.\n"
+            f"Once {MIN_COMPLETE_VAL} validation images are complete, rounds are scored on those alone.\n"
+            "Filter the Rasters Window by Validation to find them.")
+        self.mark_complete_button.clicked.connect(self.mark_images_complete)
+        button_layout.addWidget(self.mark_complete_button)
+
+        self.unmark_button = QPushButton("Unmark")
+        self.unmark_button.setToolTip(
+            "Take the negative or complete mark off the highlighted images (or the\n"
+            "open image, if none are highlighted). Also offers to forget the predictions\n"
+            "you deleted there, so rounds can propose them again.")
+        self.unmark_button.clicked.connect(self.unmark_images)
+        button_layout.addWidget(self.unmark_button)
 
         layout.addLayout(button_layout)
 
@@ -1612,10 +1705,10 @@ class Base(QDialog):
         looking at is the one they most likely meant. The automatic pass after a
         round leaves it alone; this one should not.
         """
-        # An image marked negative since the last round is not predicted on
-        # again, any more than a round would pick it.
+        # An image marked since the last round is not predicted on again, any
+        # more than a round would pick it.
         image_paths = [path for path in self.last_predicted_images
-                       if path not in self.negative_paths][:max(0, budget)]
+                       if self.image_mark(path) is None][:max(0, budget)]
         if len(image_paths) >= budget:
             # Still sets last_skipped when acquisition runs below, so the
             # outcome line can explain an empty result. Nothing was skipped on
@@ -1733,7 +1826,9 @@ class Base(QDialog):
             "A round that adds annotations but not accuracy is telling you something.\n"
             "Change is measured against the previous round, and is the column worth\n"
             "reading: an absolute mAP says little without one to compare it to.\n"
-            "Rounds trained on different label sets are not comparable, and say so.")
+            "Rounds trained on different label sets are not comparable, and say so.\n"
+            "Rounds tagged PU, complete (scored on complete validation images alone) or\n"
+            "last epoch are compared only with rounds carrying the same tags.")
         header = self.history_table.horizontalHeader()
         for index in range(len(HISTORY_HEADERS)):
             header.setSectionResizeMode(index, QHeaderView.Stretch)
@@ -1756,9 +1851,8 @@ class Base(QDialog):
         self.new_session_button = QPushButton("New Session")
         self.new_session_button.setToolTip(
             "Forget this session's rounds and start over.\n"
-            "The round history, the best model and the negative marks are\n"
-            "discarded. Your annotations -- including predictions you have\n"
-            "already confirmed -- are untouched.\n"
+            "The round history and the best model are discarded. Your annotations\n"
+            "and the images you marked negative or complete are untouched.\n"
             "Also where round folders left on disk can be cleared out.")
         self.new_session_button.clicked.connect(self.new_session)
         button_layout.addWidget(self.new_session_button)
@@ -2027,11 +2121,7 @@ class Base(QDialog):
 
         grouped = {}
         for annotation in self.annotation_window.annotations_dict.values():
-            if not isinstance(annotation, allowed_types):
-                continue
-            if not getattr(annotation, 'verified', True):
-                continue
-            if annotation.label is None or annotation.label.short_label_code == 'Review':
+            if not isinstance(annotation, allowed_types) or not self.is_decided(annotation):
                 continue
 
             raster = raster_manager.get_raster(annotation.image_path)
@@ -2062,6 +2152,73 @@ class Base(QDialog):
                 continue
             yield image_path, raster
 
+    @staticmethod
+    def is_decided(annotation):
+        """Whether a person has settled this annotation: confirmed, and not parked as Review."""
+        return (getattr(annotation, 'verified', True) and annotation.label is not None
+                and annotation.label.short_label_code != 'Review')
+
+    def drawn_word(self):
+        """What an annotated object is, in this task's words."""
+        return "boxed" if self.task == 'detect' else "outlined"
+
+    def image_mark(self, image_path):
+        """This task's mark on an image: MARK_COMPLETE, MARK_NEGATIVE or None."""
+        raster = self.image_window.raster_manager.get_raster(image_path)
+        return raster.task_marks.get(self.task) if raster is not None else None
+
+    def complete_images(self, grouped):
+        """(complete, on hold): the images marked complete, by whether it counts.
+
+        It counts while the image has annotations of this task and a person has
+        settled every one. A prediction that lands on it later puts the mark on
+        hold until it is confirmed or deleted, without losing it.
+        """
+        complete, on_hold = set(), set()
+        for image_path, raster in self.image_rasters():
+            if raster.task_marks.get(self.task) != MARK_COMPLETE:
+                continue
+            settled = len(grouped.get(image_path, []))
+            counts = settled and settled == len(self.task_annotations(image_path))
+            (complete if counts else on_hold).add(image_path)
+        return complete, on_hold
+
+    def complete_validation(self, val_paths, grouped, complete, negatives):
+        """(how many are complete, the images to score on or None for all of them).
+
+        With MIN_COMPLETE_VAL complete, the unfinished ones sit out. They are not
+        moved to training: finished later, they would come back to be scored by a
+        model that had learned from them. Only images carrying an included label
+        count, since the rest produce no record to score.
+        """
+        excluded = self.unchecked_labels()
+        count = sum(1 for path in val_paths if path in complete
+                    and any(annotation.label.short_label_code not in excluded
+                            for annotation in grouped[path]))
+        if count < MIN_COMPLETE_VAL:
+            return count, None
+        return count, [path for path in val_paths if path in complete or path in negatives]
+
+    def update_complete_note(self, val_complete, sitting_out, on_hold):
+        """Say what rounds are scored on, once any image is marked complete."""
+        train, val = self.complete_counts['train'], self.complete_counts['val']
+        if not (train or val or on_hold):
+            self.complete_label.setVisible(False)
+            return
+
+        note = f"Complete images: {train} training, {val} validation. "
+        if val_complete:
+            note += "Rounds are scored on the complete validation images alone"
+            note += f", and {sitting_out} unfinished sit out." if sitting_out else "."
+        else:
+            note += (f"With {MIN_COMPLETE_VAL} complete validation images, rounds are scored on "
+                     f"those alone.")
+        if on_hold:
+            note += (f" {on_hold} more marked complete still {'has' if on_hold == 1 else 'have'} "
+                     f"something to review.")
+        self.complete_label.setText(note)
+        self.complete_label.setVisible(True)
+
     def negative_images(self, grouped):
         """Images marked negative that still have nothing of this task on them.
 
@@ -2069,8 +2226,8 @@ class Base(QDialog):
         out rather than trained as empty, however long it has sat unannotated.
         """
         negatives = []
-        for image_path, _raster in self.image_rasters():
-            if image_path not in self.negative_paths or image_path in grouped:
+        for image_path, raster in self.image_rasters():
+            if raster.task_marks.get(self.task) != MARK_NEGATIVE or image_path in grouped:
                 continue
             # Anything of this task on the image means it is not empty, not
             # only what trains: a prediction still awaiting review, or one
@@ -2088,18 +2245,26 @@ class Base(QDialog):
                 if isinstance(annotation, allowed_types)]
 
     def target_images(self):
-        """(paths, description) for Mark Negative and Unmark Negative to act on.
+        """(paths, description) for the mark buttons to act on.
 
         The rows highlighted in the Rasters Window, or the open image when none
         are. The description names which, since the confirmation must say it.
         """
         paths = list(self.image_window.table_model.get_highlighted_paths())
+        if len(paths) == 1:
+            return paths, f"the highlighted image ({os.path.basename(paths[0])})"
         if paths:
-            return paths, f"{len(paths)} highlighted image{'s' if len(paths) != 1 else ''}"
+            return paths, f"{len(paths)} highlighted images"
         current = getattr(self.annotation_window, 'current_image_path', None)
         if current:
             return [current], f"the open image ({os.path.basename(current)})"
         return [], ""
+
+    def set_marks(self, paths, mark):
+        """Mark images for this task, or clear them with None, and recount."""
+        for path in paths:
+            self.image_window.table_model.set_task_mark(path, self.task, mark)
+        self.refresh_dataset(quiet=False)
 
     def mark_images_negative(self):
         """Mark the target images negative: they train as background, and no
@@ -2118,7 +2283,7 @@ class Base(QDialog):
                 unsupported += 1
             elif self.task_annotations(path):
                 annotated += 1
-            elif path in self.negative_paths:
+            elif self.image_mark(path) == MARK_NEGATIVE:
                 already += 1
             else:
                 eligible.append(path)
@@ -2150,28 +2315,108 @@ class Base(QDialog):
         if answer != QMessageBox.Yes:
             return
 
-        self.negative_paths.update(eligible)
-        self.refresh_dataset(quiet=False)
+        self.set_marks(eligible, MARK_NEGATIVE)
         self.show_status(f"Active Learning: {count} image{'s' if count != 1 else ''} "
                          f"marked negative.")
 
-    def unmark_images_negative(self):
-        """Take the negative mark off the target images."""
+    def mark_images_complete(self):
+        """Mark the target images complete: nothing of this task on them is unannotated."""
         paths, described = self.target_images()
         if not paths:
-            QMessageBox.information(self, "Unmark Negative",
+            QMessageBox.information(self, "Mark Complete",
                                     "Highlight images in the Rasters Window, or open one, first.")
             return
 
-        cleared = [path for path in paths if path in self.negative_paths]
-        if not cleared:
-            self.show_status(f"Active Learning: none of {described} is marked negative.")
+        raster_manager = self.image_window.raster_manager
+        eligible, empty, unsettled, unsupported, already = [], 0, 0, 0, 0
+        for path in paths:
+            annotations = self.task_annotations(path)
+            if round_split(path, raster_manager.get_raster(path)) is None:
+                unsupported += 1
+            elif not annotations:
+                empty += 1
+            elif not all(self.is_decided(annotation) for annotation in annotations):
+                unsettled += 1
+            elif self.image_mark(path) == MARK_COMPLETE:
+                already += 1
+            else:
+                eligible.append(path)
+
+        skipped = []
+        if unsettled:
+            skipped.append(f"{unsettled} with annotations still to review (confirm or delete "
+                           f"those first)")
+        if empty:
+            skipped.append(f"{empty} with nothing {self.drawn_word()} (use Mark Negative if there "
+                           f"is nothing to find)")
+        if already:
+            skipped.append(f"{already} already marked complete")
+        if unsupported:
+            skipped.append(f"{unsupported} that rounds cannot train on")
+        skipped_text = ("\n\nSkipped: " + "; ".join(skipped) + ".") if skipped else ""
+
+        if not eligible:
+            QMessageBox.information(self, "Mark Complete",
+                                    f"Did not mark {described} complete.{skipped_text}")
             return
 
-        self.negative_paths.difference_update(cleared)
-        self.refresh_dataset(quiet=False)
-        self.show_status(f"Active Learning: {len(cleared)} image{'s' if len(cleared) != 1 else ''} "
-                         f"no longer marked negative.")
+        # Asked about anything but the image on screen, which the user has just
+        # been working on and will mark one after another.
+        count = len(eligible)
+        if paths != [getattr(self.annotation_window, 'current_image_path', None)]:
+            noun = described if len(paths) == 1 else f"{count} image{'s' if count != 1 else ''}"
+            answer = QMessageBox.question(
+                self, "Mark Complete",
+                f"Mark {noun} complete for {TASK_LABELS[self.task]}?\n\n"
+                f"Only do this when every object there is {self.drawn_word()}. Anything left "
+                f"trains as background.{skipped_text}",
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+            if answer != QMessageBox.Yes:
+                return
+
+        self.set_marks(eligible, MARK_COMPLETE)
+        named = (os.path.basename(eligible[0]) if count == 1 else f"{count} images")
+        self.show_status(f"Active Learning: {named} marked complete. So far: "
+                         f"{self.complete_counts['train']} training, "
+                         f"{self.complete_counts['val']} validation.")
+
+    def unmark_images(self):
+        """Take the negative or complete mark off the target images.
+
+        Also the one way back from a bulk delete that was only meant to clear
+        predictions, once it can no longer be undone.
+        """
+        paths, described = self.target_images()
+        if not paths:
+            QMessageBox.information(self, "Unmark",
+                                    "Highlight images in the Rasters Window, or open one, first.")
+            return
+
+        rasters = [self.image_window.raster_manager.get_raster(path) for path in paths]
+        rejecting = [raster for raster in rasters if raster is not None and raster.rejected_predictions]
+        cleared = [path for path in paths if self.image_mark(path)]
+        if not cleared and not rejecting:
+            self.show_status(f"Active Learning: no mark on {described}.")
+            return
+
+        done = []
+        if cleared:
+            self.set_marks(cleared, None)
+            named = (os.path.basename(cleared[0]) if len(cleared) == 1 else f"{len(cleared)} images")
+            done.append(f"{named} no longer marked")
+        if rejecting:
+            count = sum(len(raster.rejected_predictions) for raster in rejecting)
+            noun = f"{count} deleted prediction{'s' if count != 1 else ''}"
+            answer = QMessageBox.question(
+                self, "Unmark",
+                f"Forget the {noun} on {described}?\n\nRounds can then propose them again.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer == QMessageBox.Yes:
+                for raster in rejecting:
+                    raster.rejected_predictions = {}
+                done.append(f"{noun} forgotten")
+        if done:
+            self.show_status(f"Active Learning: {', '.join(done)}.")
 
     def awaiting_summary(self):
         """Everything about the review queue, from one walk of the annotations.
@@ -2309,6 +2554,19 @@ class Base(QDialog):
                 all_paths, TRAIN_RATIO, VAL_RATIO,
                 overrides=self.split_overrides(all_paths))
 
+            # Before the tally, so the Val column counts what is scored.
+            complete, on_hold = self.complete_images(grouped)
+            val_count, scored = self.complete_validation(groups['val'], grouped, complete,
+                                                         set(negatives))
+            self.complete_counts = {
+                'train': sum(1 for path in groups['train'] if path in complete),
+                'val': val_count,
+            }
+            sitting_out = 0 if scored is None else len(groups['val']) - len(scored)
+            if scored is not None:
+                groups['val'] = scored
+            self.update_complete_note(scored is not None, sitting_out, len(on_hold))
+
             verified, images, per_split = self.tally(grouped, groups)
             self._verified_counts = dict(verified)
             if self.baseline_counts is None:
@@ -2336,6 +2594,9 @@ class Base(QDialog):
                 'grouped': grouped,
                 'groups': groups,
                 'negatives': set(negatives),
+                'complete': complete,
+                # Whether the round is scored on complete images alone
+                'val_complete': scored is not None,
                 'classes': self.class_order(selected),
             }
 
@@ -2405,15 +2666,49 @@ class Base(QDialog):
             raster = raster_manager.get_raster(image_path)
             return raster.height, raster.width
 
+        # Only PU needs telling: without it everything unannotated is background.
+        rejected = self.rejected_boxes(classes) if self.pu_dataset_requested() else {}
+
         records_by_split = {
             split: InPlaceTraining.build_records(
                 image_paths, grouped, label_to_index, self.task, dimensions_for,
-                negatives=negatives)
+                negatives=negatives, rejected_by_image=rejected if split == 'train' else None)
             for split, image_paths in groups.items()
         }
 
         return InPlaceTraining.InPlaceDataset(
             self.task, records_by_split, classes, cache_root=self.cache_root())
+
+    def rejected_boxes(self, classes):
+        """image path -> boxes of the predictions deleted there, for the included labels."""
+        rejected = {}
+        for image_path, raster in self.image_rasters():
+            boxes = [box for code, *box in raster.rejected_predictions.values() if code in classes]
+            if boxes:
+                rejected[image_path] = boxes
+        return rejected
+
+    def drop_rejected(self, image_path, annotations):
+        """The predictions worth showing: not the ones already deleted here.
+
+        The same label on the same spot. Another label there is a new claim, and
+        gets its own review.
+        """
+        raster = self.image_window.raster_manager.get_raster(image_path)
+        rejected = {}
+        for code, *box in (raster.rejected_predictions.values() if raster is not None else ()):
+            rejected.setdefault(code, []).append(box)
+
+        kept = []
+        for annotation in annotations:
+            boxes = rejected.get(annotation.predicted_code())
+            if boxes:
+                overlap = box_iou(torch.tensor([annotation.cropped_bbox], dtype=torch.float32),
+                                  torch.tensor(boxes, dtype=torch.float32))
+                if overlap.max() >= REJECT_IOU:
+                    continue
+            kept.append(annotation)
+        return kept
 
     def update_pu_availability(self, *args):
         """Grey PU Dataset out for a model that cannot run it.
@@ -2847,8 +3142,11 @@ class Base(QDialog):
 
         params = self.training_params(data_path, model, run_name)
         params['in_place_dataset'] = dataset
-        # Continuing the best round's model on the same labels is a fine-tune,
-        # not a second first run; see warm_start_schedule.
+        # Ours too, popped by the worker: images PU's band has no business on,
+        # because nothing on them is unannotated.
+        params['pu_complete_images'] = sorted(self.plan['complete'] | self.plan['negatives'])
+        # Full Rate needs no overrides: it is a first round's schedule on other
+        # weights. Fine Tune does; see warm_start_schedule.
         fine_tune = self.fine_tunes(model, list(dataset.names))
         if fine_tune:
             params.update(warm_start_schedule(params, len(dataset.names)))
@@ -2870,6 +3168,8 @@ class Base(QDialog):
             'pu_dataset': bool(params.get('pu_dataset')),
             'pu_ignore_conf': params.get('pu_ignore_conf') if params.get('pu_dataset') else None,
             'fine_tuned': fine_tune,
+            'last_epoch': self.weights_combo.currentText() == WEIGHTS_LAST,
+            'val_complete': self.plan['val_complete'],
             'stopped': False,
         }
 
@@ -2884,7 +3184,7 @@ class Base(QDialog):
         self.epoch_bar.setRange(0, self.epochs_spinbox.value())
         self.epoch_bar.setValue(0)
         self.epoch_bar.setVisible(True)
-        source_note = self.model_source_note(model)
+        source_note = self.model_source_note(model, fine_tune)
         self.progress_label.setText(
             f"Round {round_number} starting on {dataset.image_count('train')} training "
             f"images. {source_note}" + (" " + warm_note if warm_note else ""))
@@ -2899,6 +3199,9 @@ class Base(QDialog):
         if fine_tune:
             print(f"Active Learning: fine-tuning with {params['optimizer']} at "
                   f"lr0 {params['lr0']:.6f}, no warmup.")
+        rejected = dataset.rejected_count('train')
+        if rejected:
+            print(f"Active Learning: {rejected} deleted predictions count as background.")
 
         self.worker = TrainModelWorker(params, self.main_window.device)
         self.worker.training_completed.connect(self.on_training_completed)
@@ -2923,7 +3226,7 @@ class Base(QDialog):
             different classes, so warm starting is skipped for this round.
         """
         base = self.chosen_model()
-        if self.warm_start_combo.currentText() != "True":
+        if self.warm_start_combo.currentText() == WARM_START_OFF:
             return base, ""
         if not self.last_model_path or not os.path.isfile(self.last_model_path):
             return base, ""
@@ -2940,13 +3243,14 @@ class Base(QDialog):
         return self.last_model_path, note
 
     def fine_tunes(self, model, classes):
-        """Whether a round trains `model` as a fine-tune of the best round.
+        """Whether a round trains `model` at Fine Tune's reduced rate.
 
-        That is warm starting from the best round's weights onto the very label
-        set they were trained with. A label set that grew resets the head, and
-        a fresh head needs a first run's schedule.
+        Only when Fine Tune is chosen, and only onto the very label set the best
+        round was trained with. A label set that grew resets the head, and a
+        fresh head needs a first run's schedule.
         """
-        return bool(self.last_model_path and model == self.last_model_path
+        return bool(self.warm_start_combo.currentText() == WARM_START_FINE
+                    and self.last_model_path and model == self.last_model_path
                     and self.best_round and self.best_round.get('labels') == list(classes))
 
     # ------------------------------------------------------------------
@@ -3090,8 +3394,8 @@ class Base(QDialog):
                 digest.update(block)
         return digest.hexdigest()[:8]
 
-    def model_source_note(self, model):
-        """One phrase naming what this round is about to train from.
+    def model_source_note(self, model, fine_tune=False):
+        """One phrase naming what this round is about to train from, and how fast.
 
         A warm-started round and a cold one looked identical on screen, and
         which of the two it was is the first thing worth knowing when reading
@@ -3100,9 +3404,9 @@ class Base(QDialog):
         """
         if self.last_model_path and model == self.last_model_path:
             previous = self.best_round.get('round') if self.best_round else None
-            if previous is None:
-                return "Warm starting from the best round's weights."
-            return f"Warm starting from round {previous}'s weights."
+            source = "the best round" if previous is None else f"round {previous}"
+            rate = "a tenth of the learning rate" if fine_tune else "the full learning rate"
+            return f"Warm starting from {source}'s weights, at {rate}."
 
         return f"Training from {os.path.basename(str(model))}."
 
@@ -3161,7 +3465,8 @@ class Base(QDialog):
         """The settings this session ran with, so a saved model can be repeated."""
         return {
             'model': self.chosen_model(),
-            'warm_start': self.warm_start_combo.currentText() == "True",
+            'warm_start': self.warm_start_combo.currentText(),
+            'weights': self.weights_combo.currentText(),
             'epochs': self.epochs_spinbox.value(),
             'patience': self.patience_spinbox.value(),
             'imgsz': self.imgsz_spinbox.value(),
@@ -3208,6 +3513,8 @@ class Base(QDialog):
             # is the widget now, and the toggle can change mid-session.
             'pu_dataset': bool(entry.get('pu_dataset')),
             'pu_ignore_conf': entry.get('pu_ignore_conf'),
+            'last_epoch': bool(entry.get('last_epoch')),
+            'val_complete': bool(entry.get('val_complete')),
             'metrics': {
                 'precision': entry.get('precision'),
                 'recall': entry.get('recall'),
@@ -3230,6 +3537,9 @@ class Base(QDialog):
                 'epoch': record.get('epoch'),
                 'pu_dataset': bool(record.get('pu_dataset')),
                 'pu_ignore_conf': record.get('pu_ignore_conf'),
+                'fine_tuned': bool(record.get('fine_tuned')),
+                'last_epoch': bool(record.get('last_epoch')),
+                'val_complete': bool(record.get('val_complete')),
                 'stopped': record.get('stopped'),
                 'labels': list(record.get('labels') or []),
             } for record in self.round_history],
@@ -3320,15 +3630,16 @@ class Base(QDialog):
         target = self.unique_directory(directory, self.session_folder_name(entry))
         os.makedirs(target)
 
-        shutil.copy2(entry['weights'], os.path.join(target, "best.pt"))
+        # best.pt or last.pt, whichever this round kept.
+        shutil.copy2(entry['weights'], os.path.join(target, os.path.basename(entry['weights'])))
 
         run_dir = entry.get('run_dir')
         if run_dir and os.path.isdir(run_dir):
             for name in sorted(os.listdir(run_dir)):
                 source = os.path.join(run_dir, name)
                 if not os.path.isfile(source):
-                    # weights/ is the round's own checkpoints; the best one is
-                    # already copied above.
+                    # weights/ is the round's own checkpoints; the one it kept
+                    # is already copied above.
                     continue
                 if name == 'results.csv' or os.path.splitext(name)[1].lower() in PLOT_SUFFIXES:
                     shutil.copy2(source, os.path.join(target, name))
@@ -3434,18 +3745,13 @@ class Base(QDialog):
 
         return removed, freed
 
-    def negative_mark_count(self):
-        """How many of the project's images are marked negative for this task."""
-        return sum(1 for image_path, _raster in self.image_rasters()
-                   if image_path in self.negative_paths)
-
     def new_session(self):
         """Discard this session and start a fresh one, with the disk clean-up.
 
         The dialog is built once per task on the MainWindow and re-shown, so
-        closing it never ended a session: the round counter, the best model and
-        every negative mark carried straight into what looked like a new
-        sitting. This is the seam that actually ends one.
+        closing it never ended a session: the round counter and the best model
+        carried straight into what looked like a new sitting. This is the seam
+        that actually ends one.
 
         The clean-up rides along here because this is the only moment the answer
         to "which rounds no longer matter?" is knowable: the session that owned
@@ -3458,13 +3764,11 @@ class Base(QDialog):
             return
 
         rounds = len(self.round_history)
-        negatives = self.negative_mark_count()
         mine = self.weights_on_disk(self.session_run_dirs())
         stale = self.stale_round_weights()
 
         prompt = SessionResetPrompt(
             rounds=rounds,
-            negatives=negatives,
             mine=sum(size for _dir, size in mine),
             mine_count=len(mine),
             stale=sum(size for _dir, size in stale),
@@ -3491,10 +3795,9 @@ class Base(QDialog):
     def reset_session(self):
         """Forget everything one sitting accumulated, and redraw.
 
-        Annotations are deliberately not touched -- not the predictions waiting
-        for review, and certainly not what the user has confirmed. What goes is
-        the session's own bookkeeping: the rounds, the model they produced, and
-        the images marked negative.
+        Annotations and marks are deliberately not touched: both are about the
+        images, not about this sitting. What goes is the session's own
+        bookkeeping, the rounds and the model they produced.
         """
         self.round_history = []
         self.best_round = None
@@ -3507,7 +3810,6 @@ class Base(QDialog):
         # The frozen class order goes too. It exists to keep round n+1's class
         # indices lined up with round n's weights, and there are no weights now.
         self.class_memory = []
-        self.negative_paths = set()
 
         self.populate_history_table()
         self.rerun_button.setEnabled(False)
@@ -3649,7 +3951,7 @@ class Base(QDialog):
         weights = None
         improved = False
         if pending:
-            weights = self.round_checkpoint(pending['run_dir'])
+            weights = self.round_checkpoint(pending['run_dir'], last=bool(pending.get('last_epoch')))
 
             self.record_round(pending, weights)
             improved = self.round_improved()
@@ -3727,7 +4029,9 @@ class Base(QDialog):
         first PU round almost always reports a lower mAP than the plain rounds
         before it, and comparing the two would leave the session permanently
         refusing to adopt a PU round and quietly predicting with the old model.
-        PU rounds are ranked against PU rounds.
+        PU rounds are ranked against PU rounds, rounds scored on complete images
+        against each other, and so are rounds that kept their last epoch, whose
+        score is not the highest of thirty; see round_mode.
         """
         if len(self.round_history) < 2:
             return True
@@ -3760,10 +4064,17 @@ class Base(QDialog):
         return best_weights
 
     @staticmethod
+    def round_mode(entry):
+        """What a score depends on besides labels: (PU, scored on complete images alone,
+        read off the last epoch)."""
+        return (bool(entry.get('pu_dataset')), bool(entry.get('val_complete')),
+                bool(entry.get('last_epoch')))
+
+    @staticmethod
     def rounds_comparable(entry, other):
         """Whether two rounds' scores measure the same thing: same labels, same mode."""
         return (entry.get('labels') == other.get('labels')
-                and bool(entry.get('pu_dataset')) == bool(other.get('pu_dataset')))
+                and Base.round_mode(entry) == Base.round_mode(other))
 
     def record_outcome(self, **fields):
         """Fold what a post-round pass produced into this round's summary."""
@@ -3806,12 +4117,20 @@ class Base(QDialog):
         # First, whichever branch follows: the predictions below are not this
         # round's, and nothing else on the panel would say so.
         aside = Base.set_aside_note(outcome)
+        repeats = outcome.get('repeats', 0)
 
         if predictions:
             detail = aside + (f"{predictions} predictions are waiting on "
                               f"{outcome.get('predicted_on', 0)} images. ")
+            if repeats:
+                detail += f"{repeats} more were left out because you deleted them before. "
             action = ("Next: walk the queue with Next and Previous, marking each "
-                      "prediction verified or for review.")
+                      "prediction verified or for review, and deleting the wrong ones.")
+        elif repeats:
+            detail = aside + (f"The model found only what you had deleted before "
+                              f"({repeats} predictions). " + skipped)
+            action = ("Next: raise the Image Budget so the round reaches more images, "
+                      "or annotate more examples and train again.")
         elif outcome.get('weights') and not outcome.get('candidates'):
             # What was skipped is the whole answer here, and it used to be
             # invisible: a project where every image already carries unreviewed
@@ -3872,6 +4191,8 @@ class Base(QDialog):
             parts.append(f"{skipped['awaiting']} already awaiting review")
         if skipped.get('negative'):
             parts.append(f"{skipped['negative']} marked negative")
+        if skipped.get('complete'):
+            parts.append(f"{skipped['complete']} marked complete")
         if not parts:
             return ""
         return "Skipped: " + ", ".join(parts) + ". "
@@ -3925,11 +4246,11 @@ class Base(QDialog):
         """
         scored = [entry for entry in self.round_history
                   if Base.round_score(entry) is not None]
-        # Within the latest round's training mode only: a PU round's mAP drop
-        # against a plain round is the trade it was asked to make, not a loss.
+        # Within the latest round's mode only: a PU round's mAP drop against a
+        # plain round is the trade it was asked to make, not a loss.
         if scored:
-            pu = bool(scored[-1].get('pu_dataset'))
-            scored = [entry for entry in scored if bool(entry.get('pu_dataset')) == pu]
+            mode = Base.round_mode(scored[-1])
+            scored = [entry for entry in scored if Base.round_mode(entry) == mode]
         if len(scored) < 2:
             return BLANK_STAT
         change = self.metric_delta(Base.round_score(scored[-1]),
@@ -4368,7 +4689,7 @@ class Base(QDialog):
     def record_round(self, pending, weights):
         """Add a row describing what this round trained on and how it scored."""
         dataset = pending['dataset']
-        metrics = self.read_metrics(pending['run_dir']) or {}
+        metrics = self.read_metrics(pending['run_dir'], last=bool(pending.get('last_epoch'))) or {}
 
         self.round_history.append({
             'round': pending['round'],
@@ -4391,6 +4712,8 @@ class Base(QDialog):
             'pu_dataset': bool(pending.get('pu_dataset')),
             'pu_ignore_conf': pending.get('pu_ignore_conf'),
             'fine_tuned': bool(pending.get('fine_tuned')),
+            'last_epoch': bool(pending.get('last_epoch')),
+            'val_complete': bool(pending.get('val_complete')),
             'stopped': bool(pending.get('stopped')),
         })
 
@@ -4400,17 +4723,17 @@ class Base(QDialog):
     def populate_history_table(self):
         """Rebuild the Rounds table from the recorded history."""
         self.history_table.setRowCount(0)
-        # The last scored round of each training mode, as (score, labels). A
-        # PU round is compared with the PU round before it, never with a plain
-        # one -- the same rule round_improved adopts by.
-        previous_by_mode = {False: (None, None), True: (None, None)}
+        # The last scored round of each mode, as (score, labels). A PU round is
+        # compared with the PU round before it, never with a plain one -- the
+        # same rule round_improved adopts by.
+        previous_by_mode = {}
         for entry in self.round_history:
             row = self.history_table.rowCount()
             self.history_table.insertRow(row)
 
             score = self.round_score(entry)
-            pu = bool(entry.get('pu_dataset'))
-            previous, previous_labels = previous_by_mode[pu]
+            mode = self.round_mode(entry)
+            previous, previous_labels = previous_by_mode.get(mode, (None, None))
 
             def cell(key):
                 value = entry.get(key)
@@ -4445,14 +4768,16 @@ class Base(QDialog):
             # thin thing to read it from.
             self.color_delta_cell(row, values[HIST_DELTA])
 
-            tags = [tag for tag, on in (("PU", pu), ("stopped", entry.get('stopped'))) if on]
+            tags = [tag for tag, on in (("PU", mode[0]), ("complete", mode[1]),
+                                        ("last epoch", mode[2]),
+                                        ("stopped", entry.get('stopped'))) if on]
             if tags:
                 item = self.history_table.item(row, HIST_ROUND)
                 if item is not None:
                     item.setText(f"{values[HIST_ROUND]} ({', '.join(tags)})")
 
             if score is not None:
-                previous_by_mode[pu] = (score, entry.get('labels'))
+                previous_by_mode[mode] = (score, entry.get('labels'))
 
     def color_delta_cell(self, row, text):
         """Colour one Change cell by which way the round went.
@@ -4509,15 +4834,15 @@ class Base(QDialog):
                 print(f"Warning: could not prune old round weights {directory}: {e}")
 
     @staticmethod
-    def read_metrics(run_dir):
+    def read_metrics(run_dir, last=False):
         """Read the round's scores out of results.csv, or None when unavailable.
 
         Returns {'precision', 'recall', 'map50', 'map5095', 'fitness', 'epoch'},
-        all of which describe **the same epoch**: the one with the best fitness,
-        which is the epoch ``best.pt`` was saved from. Reading the last row
-        instead -- which is what this used to do -- reports a different model
-        from the one the round goes on to deploy and warm start from, and with
-        early stopping they are routinely several epochs apart.
+        all of which describe **the same epoch**, the one whose weights the round
+        keeps: the one with the best fitness, which is the epoch ``best.pt`` was
+        saved from, or with `last` the final one, which is ``last.pt``. Mixing
+        the two up reports a different model from the one the round goes on to
+        deploy and warm start from, and they are routinely several epochs apart.
 
         Fitness is Ultralytics' own, recomputed here because the trainer pops it
         out of the metrics dict before writing the csv. In 8.4.82 that is
@@ -4591,7 +4916,7 @@ class Base(QDialog):
                 # standing in only when validation produced no mAP50-95 column
                 # at all.
                 rank = fitness if fitness is not None else row['map50']
-                if best is None or rank > best['rank']:
+                if best is None or last or rank > best['rank']:
                     best = dict(row, rank=rank, fitness=fitness, epoch=value(0))
 
             if best is None:
@@ -4602,10 +4927,10 @@ class Base(QDialog):
             return None
 
     @staticmethod
-    def round_checkpoint(run_dir):
-        """The weights a round deploys: best.pt, or None if training left none."""
-        best = os.path.join(run_dir, 'weights', 'best.pt')
-        return best if os.path.isfile(best) else None
+    def round_checkpoint(run_dir, last=False):
+        """The weights a round keeps: best.pt, or with `last` last.pt. None if training left none."""
+        path = os.path.join(run_dir, 'weights', 'last.pt' if last else 'best.pt')
+        return path if os.path.isfile(path) else None
 
     @staticmethod
     def round_score(entry):
@@ -4669,7 +4994,7 @@ class Base(QDialog):
         current = None if include_current else getattr(self.annotation_window,
                                                        'current_image_path', None)
 
-        skipped = {'open': 0, 'negative': 0, 'awaiting': 0}
+        skipped = {'open': 0, MARK_NEGATIVE: 0, MARK_COMPLETE: 0, 'awaiting': 0}
         untouched = []
         working = []
         # Every annotated image, eligible or not: the set diversity measures
@@ -4684,10 +5009,11 @@ class Base(QDialog):
             if current is not None and image_path == current:
                 skipped['open'] += 1
                 continue
-            if image_path in self.negative_paths:
-                # The user said there is nothing here. Predicting anyway would
-                # propose exactly what they have ruled out.
-                skipped['negative'] += 1
+            mark = raster.task_marks.get(self.task)
+            if mark in skipped:
+                # The user said there is nothing here, or nothing more. Predicting
+                # anyway would propose exactly what they have ruled out.
+                skipped[mark] += 1
                 continue
 
             unverified = sum(1 for a in annotations if not getattr(a, 'verified', True))
@@ -5091,7 +5417,7 @@ class Base(QDialog):
         # rather than still reporting the training that finished a moment ago.
         self.show_status(f"Active Learning: predicting on {len(image_paths)} images...")
 
-        added = 0
+        added = repeats = 0
         for image_path, results in self.predict_each(model, image_paths,
                                                      "Predicting on Un-reviewed Images"):
             try:
@@ -5099,6 +5425,9 @@ class Base(QDialog):
                     annotations = results_processor.build_segmentation_annotations(results)
                 else:
                     annotations = results_processor.build_detection_annotations(results)
+                found = len(annotations)
+                annotations = self.drop_rejected(image_path, annotations)
+                repeats += found - len(annotations)
                 if annotations:
                     self.annotation_window.add_annotations(annotations)
                     added += len(annotations)
@@ -5109,9 +5438,10 @@ class Base(QDialog):
         # showing the whole project with the new work hidden somewhere in it.
         self.apply_needs_review_filter()
         self.annotation_window.load_annotations()
-        self.record_outcome(predictions=added, predicted_on=len(image_paths))
+        self.record_outcome(predictions=added, predicted_on=len(image_paths), repeats=repeats)
         self.show_status(f"Active Learning: {added} predictions added across "
-                         f"{len(image_paths)} images, all awaiting review.")
+                         f"{len(image_paths)} images, all awaiting review."
+                         + (f" {repeats} you had deleted before were left out." if repeats else ""))
 
     def show_status(self, message):
         """Say what just happened, as part of the session's status-bar line.
