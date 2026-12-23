@@ -39,6 +39,30 @@ from coralnet_toolbox.Icons import get_window_icon
 # ----------------------------------------------------------------------------------------------------------------------
 
 
+class CurrentTabWidget(QTabWidget):
+    """A QTabWidget sized to its current page instead of its tallest one.
+
+    QTabWidget takes its size hint and its height-for-width from all its pages,
+    whatever their size policies. On Windows Qt holds a window whose layout has
+    height-for-width (word-wrapped labels) to at least that height, so the dialog
+    could never get shorter than its tallest tab: Qt laid a short tab out at its
+    own height and the strip below kept the previous tab's pixels.
+    """
+
+    def hasHeightForWidth(self):
+        return False
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        current = self.currentWidget()
+        if current is None:
+            return hint
+        # The base hint is the tallest page plus the tab bar and frame.
+        tallest = max(self.widget(i).sizeHint().height() for i in range(self.count()))
+        hint.setHeight(hint.height() - tallest + current.sizeHint().height())
+        return hint
+
+
 class MorphologicalOperationsDialog(QDialog):
     """Modeless dialog for whole-image annotation operations.
 
@@ -64,7 +88,7 @@ class MorphologicalOperationsDialog(QDialog):
 
         self.layout = QVBoxLayout(self)
 
-        self.tabs = QTabWidget()
+        self.tabs = CurrentTabWidget()
         self.tabs.addTab(self.build_bake_tab(), "Bake / Unbake")
         self.overlap_tab = OverlapOperationsTab(self)
         self.tabs.addTab(self.overlap_tab, "Overlaps")
@@ -151,10 +175,39 @@ class MorphologicalOperationsDialog(QDialog):
         for i in range(self.tabs.count()):
             policy = QSizePolicy.Preferred if i == index else QSizePolicy.Ignored
             self.tabs.widget(i).setSizePolicy(policy, policy)
-        # The tab widget caches its size hint; drop it so adjustSize sees the new policies.
+        # The tab widget caches its size hint; drop it so the sizes below see the new policies.
         self.tabs.updateGeometry()
         self.layout.activate()
-        self.adjustSize()
+        self.fit_to_current_tab()
+
+    def fit_to_current_tab(self):
+        """Resize the dialog to the current tab (see CurrentTabWidget).
+
+        Not adjustSize(): it caps a window at 2/3 of the screen, which cut the
+        tallest tab short on a 1080 px display.
+        """
+        hint = self.sizeHint()
+        minimum = self.minimumSizeHint()
+        width, height = hint.width(), hint.height()
+
+        screen = self.windowHandle().screen() if self.windowHandle() else None
+        screen = screen or QApplication.primaryScreen()
+        if screen is None:
+            self.resize(max(width, minimum.width()), max(height, minimum.height()))
+            return
+
+        available = screen.availableGeometry()
+        frame = self.frameGeometry().size() - self.size()
+        width = min(width, available.width() - frame.width())
+        height = min(height, available.height() - frame.height())
+        self.resize(max(width, minimum.width()), max(height, minimum.height()))
+
+        # A taller tab grows the dialog downwards; keep it on the screen.
+        if self.isVisible():
+            geometry = self.frameGeometry()
+            overflow = geometry.bottom() - available.bottom()
+            if overflow > 0:
+                self.move(geometry.x(), max(available.top(), geometry.y() - overflow))
 
     def showEvent(self, event):
         """Handle dialog show event."""
