@@ -382,15 +382,17 @@ class FittingOperationsTab(QWidget):
         progress_bar.start_progress(len(jobs))
         QApplication.setOverrideCursor(Qt.WaitCursor)
         session = dialog.begin_batch()
+        # The next image is read on a thread while SAM fits the current one
+        sources = fitting_ops.read_ahead([path for path, _rects in jobs], settings.max_full_pixels)
         try:
             model = dialog.loaded_model
             imgsz = dialog._snapped_imgsz()
-            for image_path, rects in jobs:
+            for (image_path, rects), (_path, loading) in zip(jobs, sources):
                 if progress_bar.wasCanceled():
                     canceled = True
                     break
                 try:
-                    source = fitting_ops.ImageSource(image_path, settings.max_full_pixels)
+                    source = loading.result()
                     boxes = [[r.top_left.x(), r.top_left.y(), r.bottom_right.x(), r.bottom_right.y()]
                              for r in rects]
                     fits = fitting_ops.fit_boxes(model, source, boxes, imgsz, settings,
@@ -408,6 +410,7 @@ class FittingOperationsTab(QWidget):
                     added.extend(new)
                 progress_bar.update_progress()
         finally:
+            sources.close()
             dialog.end_batch(session)
             QApplication.restoreOverrideCursor()
             progress_bar.stop_progress()
