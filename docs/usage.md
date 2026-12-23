@@ -249,6 +249,9 @@ All dock windows (Annotation Window, Labels Window, Rasters Window, Confidence W
       - **Import only images with annotations** (default): skips images that have no label file or mask
       - **Import all images found in dataset**: includes unlabeled images alongside labeled ones
       - **Import images only, without annotations**: imports every image and ignores its label file or mask; no labels are created
+      - **Only images already in the project** (Detect and Segment): adds the dataset's annotations to images the project has, and imports no images
+        - Images are matched by file, so one that was resized or saved again is not found
+        - Annotations already confirmed on the same spot with the same label are kept, and the dataset's version is left out
       - **Import a random subset**: draws that many images from whichever rule is selected
     - **Classes to Import**: Uncheck classes to leave them out; Select All and Deselect All toggle the whole list
     - **Annotation Importing**: YOLO format annotations are converted and imported
@@ -492,15 +495,36 @@ All dock windows (Annotation Window, Labels Window, Rasters Window, Confidence W
     to find the images to finish; the Training Data panel shows how many you have
   - Marks are saved with the project and shown beside the image name in the Rasters
     Window. **Unmark** takes one off
-  - **Image Budget**: how many un-reviewed images a round predicts on. Most of it goes to
-    images with nothing on them and the rest to images you have already worked on, so a
-    round looks for new objects and checks itself where you are annotating
-  - A round skips the image open on the canvas, images marked negative or complete, and
-    images already carrying predictions you have not reviewed; a round that finds nothing tells you which. **Re-run
-    Predictions** predicts again at the current thresholds without training, which is the
-    only way a threshold change takes effect before the next round. It reads the **Image
-    Budget** as it stands, so raising the budget first reaches images the last round did
-    not, and lowering it trims the least promising of its picks
+  - Once a round has trained, its model looks through many images and brings back the ones
+    most worth reviewing:
+    - **Look In**: where it looks. **This Project** (default), or a folder chosen with
+      **Browse...**, subfolders included. Only the images it picks from a folder are
+      imported, and images the project already has are left out
+    - **Pick**: what decides between them
+      - **Most Confident** (default): the most finds the model is sure of. The quickest to
+        review
+      - **Least Certain**: the most finds the model is in doubt about. Correcting those
+        teaches it the most
+      - **Random**: any images, without looking first
+    - **Image Budget**: how many images to bring back, at most. The model looks at up to
+      2,000 images to choose from, or 50 times the budget if that is more, drawn at random
+      from a larger project or folder
+    - **Most Confident** and **Least Certain** pass over near-copies of an image already
+      picked, so the budget is not spent on one moment of a video. They also draw one image
+      in ten by chance, to show you objects the model cannot find yet
+    - You can keep annotating while it looks. **Stop** ends the search and picks from the
+      images seen so far
+  - Annotations stored with the images in a folder are not read. To add them, use **Import
+    Dataset** with **Only images already in the project** once the images are in, then press
+    **Re-run Predictions** to clear the predictions they replace
+  - In the project, a round skips the image open on the canvas, images marked negative or
+    complete, and images already carrying predictions you have not reviewed; a round that
+    finds nothing tells you which
+  - **Re-run Predictions** predicts again on the last round's images at the current
+    thresholds, without training. That is the only way a threshold change takes effect
+    before the next round. Any **Image Budget** left over goes on looking for more images,
+    and lowering the budget trims the least promising picks. After changing **Look In** or
+    **Pick**, it brings back new images instead and leaves the earlier predictions alone
   - **Auto Train** starts the next round on its own once every included label has gained
     the given number of newly confirmed annotations
   - **Warm Start** sets what each round starts from:

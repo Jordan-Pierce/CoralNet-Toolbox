@@ -34,9 +34,7 @@ class ImportImages:
                                                      "Open Image Files",
                                                      "",
                                                      "Image Files (*.png *.jpg *.jpeg *.jfif *.tif* *.bmp *.webp)")
-        file_names = self._check_merged_work_areas(file_names)
-        if file_names:
-            self._process_image_files(file_names)
+        self.import_files(file_names)
 
     def _check_merged_work_areas(self, file_names):
         """Ask before importing images that were already merged back into the raster they came from.
@@ -92,6 +90,12 @@ class ImportImages:
             self.image_window._open_extract_work_areas_dialog(parents_here)
             return []
         return []
+
+    def import_files(self, file_names):
+        """Import images already chosen elsewhere, as Import Images would once they were picked."""
+        file_names = self._check_merged_work_areas(file_names)
+        if file_names:
+            self._process_image_files(file_names)
 
     def import_orthomosaics(self):
         """Import files as OrthoRaster instances (orthomosaics)."""

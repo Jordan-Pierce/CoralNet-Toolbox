@@ -16,6 +16,8 @@ class Semantic(Base):
         super().__init__(main_window, parent)
         self.setWindowTitle('Import Semantic Segmentation Dataset')
         self.task = 'semantic'
+        # An imported mask replaces the one an image has, so there is no adding to it
+        self.import_project_images_radio.hide()
 
     def setup_info_layout(self):
         """Setup the info layout"""

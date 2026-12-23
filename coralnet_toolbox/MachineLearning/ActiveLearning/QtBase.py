@@ -8,8 +8,9 @@ Each round the model does more of the work and the person does less.
 Every piece already existed -- training, inference, the confidence window, the
 Explorer -- but the round trip between them ran through several dialogs and an
 exported dataset on disk. This dialog is the loop itself: it trains straight
-from the project (see InPlaceTraining), predicts onto the images most worth
-predicting on, and keeps a record of whether the model is still improving.
+from the project (see InPlaceTraining), looks for the images most worth
+predicting on, in the project or in a folder outside it (see QtImageScan), and
+keeps a record of whether the model is still improving.
 
 Three rules matter more than the rest:
 
@@ -69,6 +70,7 @@ import gc
 import hashlib
 from html import escape
 import json
+import random
 import shutil
 import datetime
 import statistics
@@ -87,11 +89,18 @@ from PyQt5.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboB
 
 from coralnet_toolbox import theme as app_theme
 
-from coralnet_toolbox.Common.QtThresholdsWidget import ThresholdsWidget
+from coralnet_toolbox.Annotations.QtPolygonAnnotation import PolygonAnnotation
+from coralnet_toolbox.Annotations.QtRectangleAnnotation import RectangleAnnotation
 
-from coralnet_toolbox.Features.FeatureMapCodec import load_feature_vector
+from coralnet_toolbox.Common.QtThresholdsWidget import (ThresholdsWidget, get_area_mode, raster_metrics,
+                                                        resolve_area_bounds_px)
 
 from coralnet_toolbox.MachineLearning import InPlaceTraining
+from coralnet_toolbox.MachineLearning.ActiveLearning.QtImageScan import (CHANCE_SHARE, PICK_CONFIDENT,
+                                                                         PICK_RANDOM, PICK_UNCERTAIN,
+                                                                         SCAN_BATCH, SCAN_IMAGES,
+                                                                         SCAN_PER_PICK, ImageScan,
+                                                                         image_scores, pick_images)
 from coralnet_toolbox.MachineLearning.TrainModel.QtBase import TrainModelWorker
 from coralnet_toolbox.MachineLearning.PUDetection import (IGNORE_CONF, IGNORE_CONF_MAX,
                                                          IGNORE_CONF_MIN, PU_MODELS_NOTE,
@@ -109,6 +118,7 @@ from coralnet_toolbox.Results.ResultsProcessor import ResultsProcessor
 from coralnet_toolbox.QtProgressBar import ProgressBar
 from coralnet_toolbox.Icons import get_window_icon
 from coralnet_toolbox.paths import cache_dir
+from coralnet_toolbox.utilities import plural
 
 
 # Status-bar updates are recounted rather than incremented, so they are
@@ -490,7 +500,7 @@ STATE_WORD = {
 
 STATE_TOOLTIP = {
     'idle': "No round has run yet in this session.",
-    'running': "A round is training. The status bar tracks the epochs.",
+    'running': "A round is training or looking for images. The status bar says how far it is.",
     'ok': "The last round finished and produced a model.",
     'warn': "The last round was stopped early. What it trained was still saved.",
     'error': "The last round failed or produced no weights.",
@@ -528,29 +538,9 @@ RUNS_SUBDIR = 'active_learning'
 # checkpoints nobody will open again, and nothing pruned them.
 KEEP_ROUND_WEIGHTS = 3
 
-# How much of a round's budget goes to images with nothing on them at all.
-# The rest goes to images the user has already worked on, which is where the
-# model's mistakes are worth the most: an image with a few annotations on it is
-# somewhere the user has decided is interesting, and a model that gets those
-# wrong is a model the user can correct cheaply. Spending the whole budget on
-# empty images was the old behaviour, and it sent every round to the corner of
-# the project nobody had looked at yet.
-EXPLORE_SHARE = 0.75
-
-# Acquisition ranks by descriptor diversity only when this share of the images
-# it is choosing between actually carries a pooled descriptor.
-#
-# A partial bake is the dangerous case, not a missing one. With three baked
-# images in a project of six hundred, the diverse three would take the front of
-# every round's budget forever -- not because they are worth predicting on, but
-# because they are the only ones the ranking can see. Below the share the whole
-# pool falls back to the random order, which at least treats every image by the
-# same rule.
-DIVERSITY_MIN_SHARE = 0.5
-
-# The smallest set a farthest-point traversal says anything about. One vector
-# has no distances in it.
-DIVERSITY_MIN_VECTORS = 2
+# The Image Budget's ceiling when images come from a folder, whose size is only
+# known once a round looks.
+MAX_BUDGET = 100000
 
 # An object smaller than this after the image is resized to imgsz is not going
 # to be detected. Below it the session says so up front rather than letting the
@@ -688,6 +678,10 @@ class Base(QDialog):
 
         self.worker = None
         self._pending = None
+        # The search for images to predict on, and what it was started with.
+        # None unless one is running; see find_images.
+        self.scan = None
+        self._search = None
         self.round_history = []
         # The best round's weights, and the round that produced them. Kept
         # together because predicting with one round's model while mapping class
@@ -698,17 +692,14 @@ class Base(QDialog):
         # The images the last prediction pass ran on, so it can be run again at
         # different thresholds over exactly the same set.
         self.last_predicted_images = []
-
-        # Every image any round has predicted on this session. Rounds prefer
-        # images this does not contain, so the budget moves across the project
-        # instead of landing on the same emptiest handful every time.
-        self.predicted_ever = set()
+        # The Look In and Pick they were found with, from image_source()
+        self.last_source = None
 
         # How many images marked complete count towards each split, from the
         # last recount. Only for saying so; the plan is what a round uses.
         self.complete_counts = {'train': 0, 'val': 0}
 
-        # Why images were passed over by the last acquisition pass, so a round
+        # Why images were passed over by the last search, so a round
         # that predicted on nothing can say what it skipped rather than leaving
         # the user to guess. The open image is the one that surprises people.
         self.last_skipped = {}
@@ -728,6 +719,8 @@ class Base(QDialog):
         # released by then, so nothing else would stop it starting a round on
         # top of a prediction pass that is still adding annotations.
         self._post_round = False
+        # Set while the automatic trigger has a round on its way; see maybe_auto_train
+        self._auto_queued = False
         self.ready_status = False
         self.last_round_outcome = None
 
@@ -877,7 +870,7 @@ class Base(QDialog):
         info_label.setOpenExternalLinks(True)
         info_label.setWordWrap(True)
         info_label.setToolTip("Each round trains a model, predicts onto the images most worth\n"
-                              "labelling next, and leaves those predictions for you to confirm.")
+                              "annotating next, and leaves those predictions for you to confirm.")
         layout.addWidget(info_label)
 
         group_box.setLayout(layout)
@@ -1283,24 +1276,51 @@ class Base(QDialog):
             "review is waiting for you when training finishes.")
         layout.addRow("Predict:", self.predict_combo)
 
+        self.look_in_combo = QComboBox()
+        self.look_in_combo.addItem("This Project", None)
+        self.look_in_combo.setToolTip(
+            "Where a round looks for images to predict on.\n"
+            "This Project: every image you have not finished with. Images carrying\n"
+            "predictions you have not reviewed are skipped, and so are images marked\n"
+            "negative or complete and the image open on the canvas.\n"
+            "A folder: the images in it and its subfolders. Only the ones picked are\n"
+            "imported, and images the project already has are left out.\n"
+            "Annotations stored with these images are not read. To add them, use Import\n"
+            "Dataset with \"Only images already in the project\", then Re-run Predictions.")
+        self.look_in_combo.currentIndexChanged.connect(self.update_budget_range)
+        self.look_in_button = QPushButton("Browse...")
+        self.look_in_button.setToolTip("Look in a folder of images instead of in this project.")
+        self.look_in_button.clicked.connect(self.browse_look_in)
+        look_in_row = QHBoxLayout()
+        look_in_row.addWidget(self.look_in_combo, 1)
+        look_in_row.addWidget(self.look_in_button)
+        layout.addRow("Look In:", look_in_row)
+
+        self.pick_combo = QComboBox()
+        self.pick_combo.addItems([PICK_CONFIDENT, PICK_UNCERTAIN, PICK_RANDOM])
+        self.pick_combo.setToolTip(
+            "Which images to bring back, once the model has looked at them.\n"
+            "Most Confident: the most finds the model is sure of. The quickest to review.\n"
+            "Least Certain: the most finds the model is in doubt about. Correcting those\n"
+            "teaches it the most.\n"
+            "Random: any images, without looking first.\n"
+            "The first two pass over near-copies of an image already picked, and draw one\n"
+            "image in ten by chance to show you what the model cannot find yet.")
+        layout.addRow("Pick:", self.pick_combo)
+
         self.budget_spinbox = QSpinBox()
         # The ceiling is the number of images in the project, set by
         # update_budget_range whenever the project is recounted: a budget larger
         # than the project is a number that cannot mean anything, and the point
         # of a maximum is to say what the largest useful answer is.
-        self.budget_spinbox.setRange(1, 100000)
+        self.budget_spinbox.setRange(1, MAX_BUDGET)
         self.budget_spinbox.setValue(10)
         self.budget_spinbox.setToolTip(
-            "How many un-reviewed images to predict on, at most.\n"
-            "Capped at the number of images in the project.\n"
-            "A round spends most of the budget on images with nothing on them and the\n"
-            "rest on images you have already annotated, so it looks for new objects and\n"
-            "checks itself where you are working.\n"
-            "Where the project has been baked for features, the images within each of\n"
-            "those groups are chosen to be as unalike as possible, so a budget of ten is\n"
-            "not spent on ten pictures of the same thing.\n"
-            "Images already carrying predictions you have not reviewed are skipped, and\n"
-            "so are images marked negative or complete and the image open on the canvas.")
+            "How many images to bring back for review, at most.\n"
+            "Fewer come back when the model finds something new on fewer images.\n"
+            f"The model looks at up to {SCAN_IMAGES} images to choose from, or {SCAN_PER_PICK} times the\n"
+            "budget if that is more, drawn at random when there are more than that.\n"
+            "In this project, capped at the number of images it holds.")
         layout.addRow("Image Budget:", self.budget_spinbox)
 
         self.auto_train_combo = bool_combo(
@@ -1618,12 +1638,17 @@ class Base(QDialog):
 
         # Mid-round the trigger is about the round after this one, which is one
         # thing too many to say while epochs are going past.
-        if self.worker is None:
+        if not self.busy:
             note = self.next_round_note()
             if note:
                 segments.append(note)
 
         return " · ".join(segments)
+
+    @property
+    def busy(self):
+        """Whether a round is training, or a search for images is running."""
+        return self.worker is not None or self.scan is not None
 
     def next_round_note(self):
         """How much more confirmed work it takes before the next round.
@@ -1693,36 +1718,22 @@ class Base(QDialog):
         return frame
 
     def rerun_images(self, budget):
-        """The images a Re-run should cover, at the budget now on the Setup tab.
+        """The images a Re-run predicts on again, at the budget now on the Setup tab.
 
-        Starts from the last round's images, since re-running is mostly about
-        seeing them again at a moved threshold, and then spends whatever budget
-        is left over on fresh candidates. A lowered budget trims from the end,
-        which is the least valuable end: acquisition returns its picks best
-        first.
+        The last pass's images, since re-running is mostly about seeing them again
+        at a moved threshold. A lowered budget trims from the end, which is the
+        least valuable end: the picks are in order, best first.
 
-        include_current: the user pressed this button, so the image they are
-        looking at is the one they most likely meant. The automatic pass after a
-        round leaves it alone; this one should not.
+        None of them when Look In or Pick has changed since: that asks for other
+        images, and these keep the predictions they have.
         """
+        if self.last_source != self.image_source():
+            return []
         # An image marked since the last round is not predicted on again, any
         # more than a round would pick it.
-        image_paths = [path for path in self.last_predicted_images
-                       if self.image_mark(path) is None][:max(0, budget)]
-        if len(image_paths) >= budget:
-            # Still sets last_skipped when acquisition runs below, so the
-            # outcome line can explain an empty result. Nothing was skipped on
-            # this path -- the budget was filled from the last round.
-            self.last_skipped = {}
-            return image_paths
-
-        already = set(image_paths)
-        for image_path in self.candidate_images(budget, include_current=True):
-            if image_path not in already:
-                image_paths.append(image_path)
-                if len(image_paths) >= budget:
-                    break
-        return image_paths
+        raster_manager = self.image_window.raster_manager
+        return [path for path in self.last_predicted_images
+                if raster_manager.has_image_path(path) and self.image_mark(path) is None][:budget]
 
     def rerun_predictions(self):
         """Predict again over the last round's images at the current thresholds.
@@ -1732,15 +1743,12 @@ class Base(QDialog):
         screen. This is the button that makes them mean something without paying
         for another round of training.
 
-        The Image Budget is read here too, so raising it reaches further on the
-        very next press rather than only after another round has trained. That
-        is what the panel already tells the user to do when a round found
-        nothing -- "raise the Image Budget and press Re-run Predictions" -- and
-        before this the second half of that sentence did nothing, because the
-        last round's image list was replayed verbatim however large the budget
-        had grown.
+        Look In, Pick and the Image Budget are read here too. Whatever the last
+        images leave of the budget goes on looking for more, so a raised budget
+        reaches further on the very next press, and so does a lowered threshold
+        after a round that found little.
         """
-        if self.worker is not None:
+        if self.busy:
             QMessageBox.information(self, "Round Running",
                                     "Wait for the round to finish first.")
             return
@@ -1749,36 +1757,28 @@ class Base(QDialog):
                                     "No round has produced a model to predict with.")
             return
 
-        image_paths = self.rerun_images(self.budget_spinbox.value())
-        if not image_paths:
-            self.show_status("Active Learning: no images to predict on.")
-            return
+        budget = self.budget_spinbox.value()
+        keep = self.rerun_images(budget)
+        more = budget - len(keep)
 
-        stale = [annotation for path in image_paths
-                 for annotation in self.unverified_annotations(path)]
-        reply = QMessageBox.question(
-            self, "Re-run Predictions",
-            f"Predict again on {len(image_paths)} images at an uncertainty threshold "
-            f"of {self.main_window.get_uncertainty_thresh():.2f}?\n\n"
-            f"{len(stale)} unreviewed predictions on those images will be discarded "
-            f"first. Anything you have confirmed is left alone.",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
-        if reply != QMessageBox.Yes:
-            return
+        jobs = []
+        if keep:
+            jobs.append(f"predict again on the last {plural(len(keep), 'image')}")
+        if more:
+            where = self.look_in_combo.currentText() if self.look_in_combo.currentData() else "this project"
+            jobs.append(f"look for up to {plural(more, 'more image' if keep else 'image')} in {where}")
+        question = " and ".join(jobs)
+        question = (f"{question[0].upper()}{question[1:]}, at an uncertainty threshold "
+                    f"of {self.main_window.get_uncertainty_thresh():.2f}?")
+        if keep:
+            stale = sum(len(self.unverified_annotations(path)) for path in keep)
+            question += (f"\n\n{plural(stale, 'unreviewed prediction')} on the last images will be "
+                         f"replaced. Anything you have confirmed is left alone.")
 
-        if stale:
-            self.annotation_window.delete_annotations(stale)
-
-        model = self.load_trained_model(self.last_model_path)
-        if model is None:
-            return
-        try:
-            self.run_predictions(model, image_paths=image_paths)
-        finally:
-            self.release_model(model)
-
-        self.refresh_dataset()
-        self.update_next_step()
+        reply = QMessageBox.question(self, "Re-run Predictions", question,
+                                     QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if reply == QMessageBox.Yes:
+            self.find_images(self.last_model_path, more, keep=keep, include_current=True)
 
     @staticmethod
     def stat_tile(title, tooltip):
@@ -1886,9 +1886,11 @@ class Base(QDialog):
             "The uncertainty, IoU and area thresholds decide what a round proposes,\n"
             "and changing them afterwards otherwise does nothing until the next\n"
             "round trains.\n"
-            "Unreviewed predictions on those images are cleared first, so raising\n"
-            "the threshold removes what no longer qualifies rather than leaving it\n"
-            "behind. Anything you have confirmed is untouched.")
+            "Unreviewed predictions on those images are replaced, so raising the\n"
+            "threshold removes what no longer qualifies rather than leaving it\n"
+            "behind. Anything you have confirmed is untouched.\n"
+            "Any Image Budget left over goes on looking for more images. After changing\n"
+            "Look In or Pick, all of it does.")
         self.rerun_button.clicked.connect(self.rerun_predictions)
         self.rerun_button.setEnabled(False)
         self.buttons.addButton(self.rerun_button, QDialogButtonBox.ActionRole)
@@ -1899,7 +1901,9 @@ class Base(QDialog):
         self.stop_button.setToolTip(
             "End the running round after the current epoch. What has been trained so\n"
             "far is still saved, so a stopped round is a short round rather than a\n"
-            "lost one.")
+            "lost one.\n"
+            "While a round looks for images, stop looking and pick from the ones seen\n"
+            "so far.")
         self.stop_button.clicked.connect(self.stop_round)
         self.stop_button.setEnabled(False)
         self.buttons.addButton(self.stop_button, QDialogButtonBox.ActionRole)
@@ -1998,12 +2002,14 @@ class Base(QDialog):
         so closing does not stop it, and somebody who closes by reflex should
         know the round is still going rather than assume they cancelled it.
         """
-        if self.worker is not None:
+        if self.busy:
+            running = ("A round is still training. Closing this window does not stop it, and "
+                       "the results will not be recorded." if self.worker is not None else
+                       "The search for images is still running. Closing this window does not stop "
+                       "it, and the images it picks will still be brought in.")
             reply = QMessageBox.question(
                 self, "Round Still Running",
-                "A round is still training. Closing this window does not stop it, and "
-                "the results will not be recorded.\n\n"
-                "Close anyway?",
+                f"{running}\n\nClose anyway?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if reply != QMessageBox.Yes:
                 event.ignore()
@@ -2013,13 +2019,13 @@ class Base(QDialog):
         # The session keeps reporting from behind a closed dialog while a round
         # is still training. Closing does not stop the worker -- the question
         # above says so -- and the status bar is then its only surface.
-        if self.worker is None:
+        if not self.busy:
             self.end_status_reporting()
         super().closeEvent(event)
 
     def reject(self):
         self.stop_monitoring()
-        if self.worker is None:
+        if not self.busy:
             self.end_status_reporting()
         super().reject()
 
@@ -2088,7 +2094,7 @@ class Base(QDialog):
         only -- records are built once per round -- and it is debounced, so a
         bulk relabel costs one recount rather than one per annotation.
         """
-        if self.worker is None:
+        if not self.busy:
             self.refresh_dataset()
 
         verified = 0
@@ -2513,13 +2519,24 @@ class Base(QDialog):
         """
         if self.auto_train_combo.currentText() != "True":
             return
-        if self.worker is not None or self._post_round:
+        if self.busy or self._post_round or self._auto_queued:
             return
         if not self.ready_status or self.plan is None:
             return
         if self._auto_shortfall:
             return
-        QTimer.singleShot(0, self.start_round)
+        self._auto_queued = True
+        QTimer.singleShot(0, self.start_auto_round)
+
+    def start_auto_round(self):
+        """Start the round maybe_auto_train asked for.
+
+        start_round recounts first, which would ask for another one, so the flag
+        comes off only after it.
+        """
+        if not self.busy:
+            self.start_round()
+        self._auto_queued = False
 
     def refresh_dataset(self, quiet=True):
         """Recount what a round would train on, without building it.
@@ -2603,8 +2620,8 @@ class Base(QDialog):
             ready, reason = self.readiness(groups, grouped, negatives)
             self.ready_status = ready
             self.show_readiness(ready, reason)
-            self.train_button.setEnabled(ready and self.worker is None)
-            self.new_session_button.setEnabled(self.worker is None)
+            self.train_button.setEnabled(ready and not self.busy)
+            self.new_session_button.setEnabled(not self.busy)
             self.save_session_button.setEnabled(self.saveable_round() is not None)
             self.maybe_auto_train()
 
@@ -2772,13 +2789,18 @@ class Base(QDialog):
         spinbox = getattr(self, 'pu_threshold_spinbox', None)
         return None if spinbox is None else round(float(spinbox.value()), 4)
 
-    def update_budget_range(self):
+    def update_budget_range(self, *_args):
         """Cap the Image Budget at the number of images the project holds.
 
         A budget larger than the project is a number that cannot mean anything,
         and the ceiling is what the spinbox is for. Left alone when the project
         has no images yet, so opening the dialog early does not pin the box to 1.
+        A folder has no such cap: how much is in it is not known until a round
+        looks.
         """
+        if self.look_in_combo.currentData():
+            self.budget_spinbox.setMaximum(MAX_BUDGET)
+            return
         count = sum(1 for _path, _raster in self.image_rasters())
         if count > 0:
             self.budget_spinbox.setMaximum(count)
@@ -3106,7 +3128,7 @@ class Base(QDialog):
 
     def start_round(self):
         """Train on the current verified annotations."""
-        if self.worker is not None:
+        if self.busy:
             QMessageBox.information(self, "Already Training", "A round is already running.")
             return
 
@@ -3480,6 +3502,8 @@ class Base(QDialog):
             'single_cls': self.single_class_combo.currentText() == "True",
             'mask_ratio': self.mask_ratio_spinbox.value(),
             'workers': self.workers_spinbox.value(),
+            'look_in': self.look_in_combo.currentData() or "This Project",
+            'pick': self.pick_combo.currentText(),
             'image_budget': self.budget_spinbox.value(),
             'auto_train': self.auto_train_combo.currentText() == "True",
             'auto_train_per_label': self.auto_train_spinbox.value(),
@@ -3757,10 +3781,10 @@ class Base(QDialog):
         to "which rounds no longer matter?" is knowable: the session that owned
         them is the one being thrown away.
         """
-        if self.worker is not None:
+        if self.busy:
             QMessageBox.information(
                 self, "Round Still Running",
-                "A round is training. Stop it before starting a new session.")
+                "A round is running. Stop it before starting a new session.")
             return
 
         rounds = len(self.round_history)
@@ -3804,7 +3828,7 @@ class Base(QDialog):
         self.last_model_path = None
         self.last_round_outcome = None
         self.last_predicted_images = []
-        self.predicted_ever = set()
+        self.last_source = None
         self.last_skipped = {}
         self.baseline_counts = None
         # The frozen class order goes too. It exists to keep round n+1's class
@@ -3820,7 +3844,12 @@ class Base(QDialog):
         self.update_status_message()
 
     def stop_round(self):
-        """Ask the running round to end after the current epoch."""
+        """Ask the running round to end after the current epoch, or the search to end now."""
+        if self.scan is not None:
+            self.stop_button.setEnabled(False)
+            self.scan.request_stop()
+            self.progress_label.setText("Stopping. Picking from the images seen so far.")
+            return
         if self.worker is None:
             return
         if self._pending:
@@ -4005,8 +4034,14 @@ class Base(QDialog):
             if predict_with:
                 self.after_training(predict_with)
         finally:
-            self._post_round = False
+            # A search is still running if one was started; finish_search ends
+            # the round when it is done.
+            if self.scan is None:
+                self.finish_post_round()
 
+    def finish_post_round(self):
+        """End a round, once its predictions are in or there are none to make."""
+        self._post_round = False
         self.update_next_step()
         self.update_status_message()
         # The summary is on this tab, so land the user where the answer is.
@@ -4116,8 +4151,9 @@ class Base(QDialog):
         skipped = Base.skipped_note(outcome.get('skipped'))
         # First, whichever branch follows: the predictions below are not this
         # round's, and nothing else on the panel would say so.
-        aside = Base.set_aside_note(outcome)
+        aside = Base.set_aside_note(outcome) + Base.search_note(outcome)
         repeats = outcome.get('repeats', 0)
+        looked_at = outcome.get('looked_at') or outcome.get('candidates', 0)
 
         if predictions:
             detail = aside + (f"{predictions} predictions are waiting on "
@@ -4129,26 +4165,26 @@ class Base(QDialog):
         elif repeats:
             detail = aside + (f"The model found only what you had deleted before "
                               f"({repeats} predictions). " + skipped)
-            action = ("Next: raise the Image Budget so the round reaches more images, "
-                      "or annotate more examples and train again.")
-        elif outcome.get('weights') and not outcome.get('candidates'):
+            action = ("Next: annotate more examples and train again, or choose a folder of "
+                      "other images under Look In on the Setup tab.")
+        elif outcome.get('weights') and not looked_at:
             # What was skipped is the whole answer here, and it used to be
             # invisible: a project where every image already carries unreviewed
             # predictions has nothing left to spend a budget on, and so does one
             # where the only candidate was the image on screen.
-            detail = aside + "No images were left to predict on. " + skipped
-            action = ("Next: review what is already waiting, raise the Image Budget "
-                      "on the Setup tab, or add more images.")
+            where = f" in {outcome['folder']}" if outcome.get('folder') else ""
+            detail = aside + f"No images were left to look at{where}. " + skipped
+            action = ("Next: review what is already waiting, or choose a folder of other "
+                      "images under Look In on the Setup tab.")
         elif outcome.get('weights'):
             # The threshold is named because it is the usual answer and the
             # least visible one: the round ran, the model predicted, and every
             # detection fell below the bar the user set somewhere else.
-            detail = aside + (f"The model found nothing above the uncertainty threshold on "
-                              f"{outcome.get('candidates', 0)} images "
+            detail = aside + (f"The model found nothing new above the uncertainty threshold on "
+                              f"the {plural(looked_at, 'image')} it looked at "
                               f"(threshold {outcome.get('threshold', 0):.2f}). " + skipped)
             action = ("Next: lower the uncertainty threshold and press Re-run "
-                      "Predictions, raise the Image Budget so the round reaches more "
-                      "images, or annotate more examples and train again.")
+                      "Predictions, or annotate more examples and train again.")
         else:
             detail = "Training produced no weights. "
             action = "Next: check the console output for what went wrong."
@@ -4173,8 +4209,26 @@ class Base(QDialog):
         return note + ". "
 
     @staticmethod
+    def search_note(outcome):
+        """What the search for images has to add, or "" when it went as it should.
+
+        The images drawn by chance that came back empty are named because the
+        Needs Review filter hides them, and an object the model missed is the one
+        thing they are there to show.
+        """
+        note = ""
+        if (outcome or {}).get('scan_error'):
+            note += f"Looking for images ended early: {outcome['scan_error']}. "
+        empty = (outcome or {}).get('empty') or []
+        if empty:
+            names = ", ".join(empty[:3]) + (f" and {len(empty) - 3} more" if len(empty) > 3 else "")
+            note += (f"Nothing was found on {plural(len(empty), 'image')} drawn by chance ({names}): "
+                     f"worth a look for objects the model missed. ")
+        return note
+
+    @staticmethod
     def skipped_note(skipped):
-        """What acquisition passed over, as a sentence, or "" if it passed over nothing.
+        """What the search passed over, as a sentence, or "" if it passed over nothing.
 
         The open image is the one worth naming: it is skipped so predictions do
         not land under the cursor mid-edit, and somebody who has just run a model
@@ -4193,6 +4247,10 @@ class Base(QDialog):
             parts.append(f"{skipped['negative']} marked negative")
         if skipped.get('complete'):
             parts.append(f"{skipped['complete']} marked complete")
+        if skipped.get('already'):
+            parts.append(f"{skipped['already']} already in the project")
+        if skipped.get('unreadable'):
+            parts.append(f"{skipped['unreadable']} that could not be read")
         if not parts:
             return ""
         return "Skipped: " + ", ".join(parts) + ". "
@@ -4301,7 +4359,7 @@ class Base(QDialog):
                        self.verify_button, self.mark_review_button):
             button.setEnabled(bool(total))
 
-        self.rerun_button.setEnabled(bool(self.last_model_path) and self.worker is None)
+        self.rerun_button.setEnabled(bool(self.last_model_path) and not self.busy)
 
     def keep_in_front(self):
         """Take focus back after an action that moved the canvas.
@@ -4490,8 +4548,9 @@ class Base(QDialog):
             # underneath is the wall of text this panel was rebuilt to remove --
             # and it pushed the instruction, the only part that asks the user to
             # do something, to the end of a paragraph. A set aside round is the
-            # exception: which model made the predictions is not a count.
-            return self.set_aside_note(outcome) + action + auto
+            # exception: which model made the predictions is not a count. Nor are
+            # the images it found nothing on.
+            return self.set_aside_note(outcome) + self.search_note(outcome) + action + auto
         # The rounds that produced nothing are the exception: what went wrong is
         # not a number, and no tile can show it.
         return detail + action + auto
@@ -4539,13 +4598,17 @@ class Base(QDialog):
         if self.worker is not None:
             number = self._pending['round'] if self._pending else len(self.round_history) + 1
             self.set_headline('running', f"Round {number} training")
+        elif self.scan is not None:
+            self.set_headline('running', "Looking for images to review")
         else:
             state, headline = self.next_step_state(outcome)
             self.set_headline(state, headline)
 
         self.update_stat_tiles()
-        self.next_step_label.setText(
-            self.instruction_html(self.next_step_instruction(outcome)))
+        # The outcome is only half written while a search is running
+        self.next_step_label.setText(self.instruction_html(
+            "Next: keep annotating, or press Stop to pick from the images seen so far."
+            if self.scan is not None else self.next_step_instruction(outcome)))
         self.update_review_controls()
         self.post_status()
 
@@ -4673,14 +4736,18 @@ class Base(QDialog):
         self._pending = None
         self.train_button.setEnabled(True)
         self.train_button.setText("Train Round")
+        # The epoch line describes a round that is over. What the round produced
+        # arrives through show_status a moment later.
+        self._activity = ""
+        self.clear_progress()
+
+    def clear_progress(self):
+        """Take the progress line and Stop away, once nothing is running."""
         self.stop_button.setEnabled(False)
         # Epoch 27 of 30 is not something to leave on screen for the rest of the
         # session; the headline and the tiles say what came of it.
         self.epoch_bar.setVisible(False)
         self.progress_label.setVisible(False)
-        # The epoch line describes a round that is over. What the round produced
-        # arrives through show_status a moment later.
-        self._activity = ""
         # A round left running behind a closed dialog keeps reporting until it
         # finishes; this is where that ends.
         if not self.isVisible():
@@ -4949,63 +5016,42 @@ class Base(QDialog):
     # Prediction
     # ------------------------------------------------------------------
 
-    def candidate_images(self, budget, include_current=False):
-        """Choose which un-reviewed images are worth spending the budget on.
+    def image_source(self):
+        """(folder, pick): where the next images come from and what decides between them.
 
-        Two pools rather than one ranked list, because "where should the model
-        look next?" has two answers and the old ranking only gave the first:
+        The folder is None for the project's own images.
+        """
+        return self.look_in_combo.currentData(), self.pick_combo.currentText()
 
-        * **untouched** -- images with nothing on them, where the model may find
-          objects nobody has got to yet.
-        * **working** -- images the user has already annotated. Somewhere they
-          decided was worth their time, which makes the model's mistakes there
-          both likelier to matter and cheaper to correct.
+    def browse_look_in(self):
+        """Add a folder to Look In and select it."""
+        folder = QFileDialog.getExistingDirectory(self, "Choose a Folder of Images")
+        if not folder:
+            return
+        folder = folder.replace('\\', '/')
+        index = self.look_in_combo.findData(folder)
+        if index < 0:
+            self.look_in_combo.addItem(os.path.basename(folder) or folder, folder)
+            index = self.look_in_combo.count() - 1
+            self.look_in_combo.setItemData(index, folder, Qt.ToolTipRole)
+        self.look_in_combo.setCurrentIndex(index)
 
-        Sorting purely by annotation count sent every round to the emptiest
-        corner of the project and never checked the model where the user was
-        actually working. The budget is now split EXPLORE_SHARE / the rest, and
-        either pool takes what the other cannot fill.
+    def open_images(self, include_current=False):
+        """The project's images a pass may predict on. What it passes over goes in last_skipped.
 
-        Within a pool: images no round has predicted on yet come first, so the
-        budget moves across the project instead of re-picking the same handful.
-        Inside that tier the order is random, freshly drawn on every call, so
-        two rounds over the same project do not land on the same images.
-
-        When the project carries pooled per-image descriptors, the order inside
-        the tier is decided by **k-center greedy** instead: a random image
-        first, then each pick the one furthest from everything already covered.
-        That is what stops a budget of ten going on ten pictures of the same
-        sand patch. Without descriptors the random order simply stands --- see
-        rank_by_diversity.
-
-        The Explorer's FAISS index is not what this reads, and cannot be: it is
-        keyed by annotation, and images with nothing on them -- exactly the ones
-        being ranked -- are not in it at all. The descriptors come from the
-        feature bake instead, one pooled [C] vector per image.
-
-        :param budget: How many images to return at most.
-        :param include_current: Whether the image open on the canvas may be
-                                chosen. False for the automatic pass after a
-                                round, where predictions would land under the
-                                user's cursor mid-edit; True when the user asked
-                                for this pass themselves, since the image they
-                                are looking at is usually the one they meant.
+        :param include_current: Whether the image open on the canvas counts.
+                                False for the automatic pass after a round, where
+                                predictions would land under the user's cursor
+                                mid-edit; True when the user asked for this pass
+                                themselves, since the image they are looking at
+                                is usually one they meant.
         """
         current = None if include_current else getattr(self.annotation_window,
                                                        'current_image_path', None)
 
         skipped = {'open': 0, MARK_NEGATIVE: 0, MARK_COMPLETE: 0, 'awaiting': 0}
-        untouched = []
-        working = []
-        # Every annotated image, eligible or not: the set diversity measures
-        # distance *from*. An image excluded from this round still covers the
-        # part of the project it sits in.
-        covered_paths = []
+        paths = []
         for image_path, raster in self.image_rasters():
-            annotations = self.annotation_window.get_image_annotations(image_path)
-            if annotations:
-                covered_paths.append(image_path)
-
             if current is not None and image_path == current:
                 skipped['open'] += 1
                 continue
@@ -5015,276 +5061,195 @@ class Base(QDialog):
                 # anyway would propose exactly what they have ruled out.
                 skipped[mark] += 1
                 continue
-
-            unverified = sum(1 for a in annotations if not getattr(a, 'verified', True))
-            if unverified:
+            if any(not getattr(a, 'verified', True)
+                   for a in self.annotation_window.get_image_annotations(image_path)):
                 # Already carrying work for the user; do not pile more on.
                 skipped['awaiting'] += 1
                 continue
+            paths.append(image_path)
 
-            entry = (1 if image_path in self.predicted_ever else 0, image_path)
-            (untouched if not annotations else working).append(entry)
-
-        # Shuffled, then stably sorted by tier: never-predicted images first,
-        # in a different random order every call.
-        rng = np.random.default_rng()
-        for pool in (untouched, working):
-            rng.shuffle(pool)
-            pool.sort(key=lambda entry: entry[0])
         self.last_skipped = skipped
+        return paths
 
-        untouched, working = self.rank_by_diversity(untouched, working,
-                                                    covered_paths, budget, rng)
-        return self.spend_budget(untouched, working, budget)
+    def find_images(self, weights, budget, keep=(), include_current=False):
+        """Find up to `budget` images worth reviewing, then predict on them.
 
-    @staticmethod
-    def spend_budget(untouched, working, budget):
-        """Split `budget` across the two pools, letting either cover the other.
+        Looking can mean a few thousand images, so it happens on a thread of its
+        own and finish_search() takes over when it is done. The user can keep
+        annotating meanwhile, or press Stop to pick from what has been seen.
 
-        Whichever pool is short, the other fills the gap: a project where every
-        image has been annotated should still get a full budget, and so should
-        one where none of them have.
+        :param keep: Images to predict on again along with whatever is found.
         """
-        if budget <= 0:
-            return []
+        model = self.load_trained_model(weights)
+        if model is None:
+            return
 
-        explore = min(len(untouched), max(1, int(round(budget * EXPLORE_SHARE))))
-        exploit = min(len(working), budget - explore)
-        explore = min(len(untouched), budget - exploit)
+        folder, pick = self.image_source()
+        self._search = {'model': model, 'folder': folder, 'pick': pick, 'budget': budget,
+                        'keep': list(keep), 'include_current': include_current}
 
-        chosen = untouched[:explore] + working[:exploit]
-        return [entry[-1] for entry in chosen]
-
-    # ------------------------------------------------------------------
-    # Acquisition: diversity
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def image_descriptor(raster):
-        """The pooled [C] descriptor for one raster, or None if it has none.
-
-        `Raster.to_dict()` persists the feature map's path, model, stride and
-        dimension -- but not the pooled vector, so after a project reload the
-        descriptor exists only on disk. It is read back out of the sidecar it
-        was already saved in, which costs a few kilobytes of JSON rather than
-        the dense [h, w, C] array a full load_feature_map() would pull into
-        memory once per image in the project.
-
-        Cached back onto the raster, so a round pays for the read once.
-        """
-        if raster is None:
-            return None
-
-        vector = getattr(raster, 'feature_vector', None)
-        if vector is None:
-            path = getattr(raster, 'feature_map_path', None)
-            if not path:
-                return None
-            vector = load_feature_vector(path)
-            if vector is None:
-                return None
-            raster.feature_vector = vector
-
-        vector = np.asarray(vector, dtype=np.float32).ravel()
-        if vector.size == 0 or not np.isfinite(vector).all():
-            return None
-        return vector
-
-    def descriptors_for(self, paths):
-        """Pooled descriptors for `paths`, keyed by path, at one dimension.
-
-        Descriptors from two different backbones are not comparable, and a
-        project can be baked twice. Whichever dimension covers more images wins
-        and the rest are dropped: they then rank like an image with no
-        descriptor at all, which is a worse position than they deserve but an
-        honest one -- the alternative is a distance between two numbers that do
-        not mean the same thing.
-        """
-        found = {}
-        raster_manager = self.image_window.raster_manager
-        for image_path in paths:
-            vector = self.image_descriptor(raster_manager.get_raster(image_path))
-            if vector is not None:
-                found[image_path] = vector
-
-        if not found:
-            return found
-
-        counts = {}
-        for vector in found.values():
-            counts[vector.size] = counts.get(vector.size, 0) + 1
-        dim = max(counts, key=lambda size: (counts[size], size))
-        return {path: vector for path, vector in found.items() if vector.size == dim}
-
-    def rank_by_diversity(self, untouched, working, covered_paths, budget, rng=None):
-        """Re-order both pools by descriptor diversity, or leave them as found.
-
-        Diversity is an upgrade to the ranking and never a requirement of it: a
-        project that has never been baked keeps the random order it arrived in,
-        with no dialog, no error, and no minutes silently spent baking features
-        nobody asked for. Every early return here is that fallback.
-
-        :param covered_paths: Every annotated image in the project, whether or
-                              not this round may predict on it. An image
-                              excluded from the budget still covers the part of
-                              the project it sits in.
-        """
-        candidates = [entry[-1] for entry in untouched] + [entry[-1] for entry in working]
-        if budget <= 0 or len(candidates) < DIVERSITY_MIN_VECTORS:
-            return untouched, working
-
-        vectors = self.descriptors_for(candidates)
-        if len(vectors) < max(DIVERSITY_MIN_VECTORS,
-                              DIVERSITY_MIN_SHARE * len(candidates)):
-            return untouched, working
-
-        dim = next(iter(vectors.values())).size
-        covered = [vector for vector in self.descriptors_for(covered_paths).values()
-                   if vector.size == dim]
-        covered = np.stack(covered) if covered else None
-
-        # The untouched pool is measured against the annotated set, because
-        # reaching the parts of the project nobody has covered is the whole
-        # point of it. The working pool *is* that set: measuring it against
-        # itself would make every distance zero, so it is spread out within
-        # itself instead.
-        return (self.diversify(untouched, vectors, covered, budget, rng),
-                self.diversify(working, vectors, None, budget, rng))
-
-    @staticmethod
-    def diversify(entries, vectors, covered, budget, rng=None):
-        """Re-order one pool by k-center greedy, tier by tier.
-
-        The tiers are the pool's existing first sort key -- images no round has
-        predicted on come before ones that have -- and diversity re-orders
-        *within* them rather than across them. Both rules are about spending the
-        budget somewhere new; where they disagree the cheaper one wins, since an
-        image already predicted on this session has a result waiting no matter
-        how distinct it looks.
-
-        Entries whose image has no descriptor keep their random order and go
-        behind the ranked ones in their tier. Picks made in an earlier tier join
-        the covered set, so a later tier is not ranked as though the budget were
-        still unspent.
-        """
-        if budget <= 0 or not entries:
-            return list(entries)
-
-        tiers = {}
-        for entry in entries:
-            tiers.setdefault(entry[0], []).append(entry)
-
-        ordered = []
-        remaining = budget
-        for tier in sorted(tiers):
-            tier_entries = tiers[tier]
-            described = [entry for entry in tier_entries if entry[-1] in vectors]
-
-            if remaining > 0 and len(described) >= DIVERSITY_MIN_VECTORS:
-                matrix = np.stack([vectors[entry[-1]] for entry in described])
-                picked = Base.kcenter_greedy(matrix, covered, remaining, rng)
-                taken = set(picked)
-                tier_order = ([described[index] for index in picked]
-                              + [entry for index, entry in enumerate(described)
-                                 if index not in taken]
-                              + [entry for entry in tier_entries if entry[-1] not in vectors])
-            else:
-                # One descriptor is not a ranking, and neither is a spent
-                # budget. The tier keeps the order it arrived in rather than
-                # being shuffled by which of its images happen to be baked.
-                tier_order = list(tier_entries)
-
-            # Whatever this tier is about to spend covers the part of the
-            # project it sits in, ranked or not: a later tier that ignored it
-            # would send the rest of the budget straight back to the same place.
-            spent = [vectors[entry[-1]] for entry in tier_order[:max(remaining, 0)]
-                     if entry[-1] in vectors]
-            if spent:
-                block = np.stack(spent)
-                covered = block if covered is None else np.concatenate([covered, block])
-
-            remaining -= len(tier_order)
-            ordered.extend(tier_order)
-
-        return ordered
-
-    @staticmethod
-    def kcenter_greedy(vectors, covered, k, rng=None):
-        """Farthest-point traversal over `vectors`, returning row indices.
-
-        The classic diversity acquisition: repeatedly take the row furthest from
-        everything covered so far, each pick joining the covered set. O(k x n)
-        distances, which at project scale is milliseconds of numpy and needs no
-        index -- see the plan's note on why FAISS is not reached for here.
-
-        The first pick is a random row, drawn fresh on every call, so two rounds
-        over the same pool do not begin from the same image and therefore do not
-        walk the same path. Every pick after it is deterministic.
-
-        :param covered: Rows already accounted for, or None. When given, they
-                        count as picked for the distances, so the traversal
-                        heads for what they do not already represent.
-        :param rng: A numpy Generator, for a reproducible first pick.
-        """
-        vectors = np.asarray(vectors, dtype=np.float32)
-        count = len(vectors)
-        if k <= 0 or count == 0:
-            return []
-        k = min(k, count)
-
-        if rng is None:
-            rng = np.random.default_rng()
-
-        if covered is None or len(covered) == 0:
-            running = np.full(count, np.inf, dtype=np.float32)
+        if folder:
+            paths = []
         else:
-            running = Base.min_square_distance(vectors, covered)
-        first = int(rng.integers(count))
+            paths = [path for path in self.open_images(include_current) if path not in set(keep)]
 
-        picked = [first]
-        running = np.minimum(
-            running, Base.min_square_distance(vectors, vectors[first:first + 1]))
+        # Random needs no model, only as many images as were asked for
+        by_model = pick != PICK_RANDOM
+        self.scan = ImageScan(
+            paths=paths,
+            folder=folder,
+            project_paths=self.image_window.raster_manager.image_paths,
+            model=model if by_model else None,
+            settings={'conf': self.main_window.get_uncertainty_thresh(),
+                      'iou': self.main_window.get_iou_thresh(),
+                      'imgsz': self.imgsz_spinbox.value(),
+                      'device': self.main_window.device},
+            limit=max(SCAN_IMAGES, SCAN_PER_PICK * budget) if by_model else budget,
+            batch=min(SCAN_BATCH, self.batch_spinbox.value()))
 
-        while len(picked) < k:
-            # Excluded explicitly rather than by trusting a picked row's
-            # distance to itself to be zero: two identical images could
-            # otherwise take each other's place forever.
-            running[picked] = -1.0
-            nearest = int(np.argmax(running))
-            if running[nearest] < 0.0:
-                break
-            picked.append(nearest)
-            running = np.minimum(
-                running, Base.min_square_distance(vectors, vectors[nearest:nearest + 1]))
+        if budget <= 0:
+            # Only the images being kept, so there is nothing to look for
+            self.finish_search()
+            return
 
-        return picked
+        self.scan.progress.connect(self.on_scan_progress)
+        self.scan.finished.connect(self.finish_search)
+        QApplication.instance().aboutToQuit.connect(self.scan.abandon)
+
+        self.train_button.setEnabled(False)
+        self.new_session_button.setEnabled(False)
+        self.stop_button.setEnabled(True)
+        # Moving but empty until the scan knows how many images there are
+        self.epoch_bar.setRange(0, 0)
+        self.epoch_bar.setVisible(True)
+        where = self.look_in_combo.currentText() if folder else "this project"
+        self.progress_label.setText(f"Looking for images in {where}...")
+        self.progress_label.setVisible(True)
+        self.update_next_step()
+        self.show_status(f"Active Learning: looking for images in {where}...")
+        self.scan.start()
+
+    def on_scan_progress(self, looked_at, total):
+        """Show how far the search has got."""
+        if self.scan is None or self.scan.stopping:
+            return
+        self.epoch_bar.setRange(0, total)
+        self.epoch_bar.setValue(looked_at)
+        line = f"Looked at {looked_at} of {total} images"
+        self.progress_label.setText(line)
+        self.post_status(line)
+
+    def finish_search(self):
+        """Bring in the best of what the scan saw and predict on it."""
+        search, scan = self._search, self.scan
+        if scan is None:
+            return
+        try:
+            picks, by_chance = self.choose_images(scan, search)
+            if search['folder']:
+                picks = self.import_picks(picks)
+                self.last_skipped = {'already': scan.already}
+            self.last_skipped['unreadable'] = scan.unreadable
+
+            # Cleared only now, so they stayed reviewable while the scan ran
+            stale = [annotation for path in search['keep']
+                     for annotation in self.unverified_annotations(path)]
+            if stale:
+                self.annotation_window.delete_annotations(stale)
+
+            self.last_source = (search['folder'], search['pick'])
+            self.record_outcome(looked_at=len(scan.seen), scan_error=scan.error,
+                                folder=os.path.basename(search['folder'] or ''))
+            self.run_predictions(search['model'], search['keep'] + picks)
+            self.record_outcome(empty=[os.path.basename(path) for path in by_chance
+                                       if path in picks and not self.unverified_annotations(path)])
+        finally:
+            scan.wait()
+            scan.model = None
+            self.release_model(search.pop('model'))
+            self.scan = None
+            self._search = None
+            self.clear_progress()
+            if self._post_round:
+                self.finish_post_round()
+            else:
+                self.refresh_dataset()
+                self.update_next_step()
+
+    def choose_images(self, scan, search):
+        """(images to bring in, the ones among them drawn by chance), from what the scan saw."""
+        seen = scan.seen
+        if not search['folder']:
+            # Some may have been opened, marked or annotated while the scan ran
+            still_open = set(self.open_images(search['include_current']))
+            seen = {path: look for path, look in seen.items() if path in still_open}
+
+        paths = list(seen)
+        budget = search['budget']
+        if search['pick'] == PICK_RANDOM:
+            return paths[:budget], paths[:budget]
+
+        names = getattr(search['model'], 'names', {})
+        scores = image_scores([self.new_finds(path, look, names) for path, look in seen.items()],
+                              search['pick'])
+        chance = int(round(budget * CHANCE_SHARE))
+        picks = [paths[index] for index in
+                 pick_images(scores, [look.colours for look in seen.values()], budget - chance)]
+
+        rest = sorted(set(paths) - set(picks))
+        by_chance = random.sample(rest, min(chance, len(rest)))
+        return picks + by_chance, by_chance
+
+    def new_finds(self, image_path, look, names):
+        """Confidences of the boxes on this image that predicting on it would add.
+
+        Not the ones outside the area threshold, on top of an annotation, or
+        where the user deleted the same prediction before.
+        """
+        keep = look.confidences > self.main_window.get_uncertainty_thresh()
+        raster = self.image_window.raster_manager.get_raster(image_path)
+
+        image_area, m2_per_px = (raster_metrics(raster) if raster is not None
+                                 else (look.size[0] * look.size[1], None))
+        bounds = resolve_area_bounds_px(self.main_window.get_area_thresh_min(),
+                                        self.main_window.get_area_thresh_max(),
+                                        get_area_mode(self.main_window), image_area, m2_per_px)
+        if bounds is not None:
+            areas = (look.boxes[:, 2] - look.boxes[:, 0]) * (look.boxes[:, 3] - look.boxes[:, 1])
+            keep &= (areas >= bounds[0]) & (areas <= bounds[1])
+
+        if raster is not None and keep.any():
+            known = []
+            for annotation in self.annotation_window.get_image_annotations(image_path):
+                if isinstance(annotation, (RectangleAnnotation, PolygonAnnotation)):
+                    corner, opposite = (annotation.get_bounding_box_top_left(),
+                                        annotation.get_bounding_box_bottom_right())
+                    known.append((corner.x(), corner.y(), opposite.x(), opposite.y()))
+            keep &= self.overlaps(look.boxes, known) <= self.main_window.get_iou_thresh()
+
+            codes = np.array([names.get(index) for index in look.classes], dtype=object)
+            rejected = {}
+            for code, *box in raster.rejected_predictions.values():
+                rejected.setdefault(code, []).append(box)
+            for code, boxes in rejected.items():
+                keep &= (codes != code) | (self.overlaps(look.boxes, boxes) < REJECT_IOU)
+
+        return look.confidences[keep]
 
     @staticmethod
-    def min_square_distance(vectors, others, chunk=1024):
-        """Squared distance from each row of `vectors` to its nearest row of `others`.
+    def overlaps(boxes, others):
+        """Each box's largest IoU with any of `others`, 0 when there are none."""
+        if not len(boxes) or not len(others):
+            return np.zeros(len(boxes))
+        return box_iou(torch.as_tensor(np.asarray(boxes), dtype=torch.float32),
+                       torch.as_tensor(np.asarray(others), dtype=torch.float32)).max(dim=1).values.numpy()
 
-        Chunked over `others` and expanded as |a|^2 - 2a.b + |b|^2, so the work
-        is one matmul per block rather than the n x m x C broadcast a project of
-        ten thousand images cannot hold.
-        """
-        vectors = np.asarray(vectors, dtype=np.float32)
-        others = np.asarray(others, dtype=np.float32)
-        if others.ndim == 1:
-            others = others[None, :]
-
-        best = np.full(len(vectors), np.inf, dtype=np.float32)
-        if others.size == 0 or len(vectors) == 0:
-            return best
-
-        squared = (vectors ** 2).sum(axis=1)[:, None]
-        for start in range(0, len(others), chunk):
-            block = others[start:start + chunk]
-            distances = squared - 2.0 * (vectors @ block.T) + (block ** 2).sum(axis=1)[None, :]
-            best = np.minimum(best, distances.min(axis=1))
-
-        # Floating point can put an identical pair slightly below zero, and a
-        # negative distance reads as "already picked" to kcenter_greedy.
-        return np.maximum(best, 0.0)
+    def import_picks(self, paths):
+        """Add picked images to the project, returning the ones that made it in."""
+        if paths:
+            self.main_window.import_images.import_files(paths)
+        raster_manager = self.image_window.raster_manager
+        return [path for path in paths if raster_manager.has_image_path(path)]
 
     @property
     def trained_labels(self):
@@ -5300,18 +5265,9 @@ class Base(QDialog):
         return self.round_history[-1]['labels'] if self.round_history else []
 
     def after_training(self, weights):
-        """Predict with the round's weights, if that was asked for."""
-        if self.predict_combo.currentText() != "True":
-            return
-
-        model = self.load_trained_model(weights)
-        if model is None:
-            return
-
-        try:
-            self.run_predictions(model)
-        finally:
-            self.release_model(model)
+        """Find images to predict on with the round's weights, if that was asked for."""
+        if self.predict_combo.currentText() == "True":
+            self.find_images(weights, self.budget_spinbox.value())
 
     def load_trained_model(self, weights):
         """Load the round's weights, or None with the reason already reported."""
@@ -5389,7 +5345,7 @@ class Base(QDialog):
                 class_mapping[code] = label.to_dict()
         return ResultsProcessor(self.main_window, class_mapping)
 
-    def run_predictions(self, model, image_paths=None):
+    def run_predictions(self, model, image_paths):
         """Predict onto the chosen images, leaving everything unverified.
 
         Blocking on purpose for now. The recommended model is nano and the
@@ -5397,16 +5353,14 @@ class Base(QDialog):
         far simpler than reconciling predictions that land while the user is
         editing the same image.
         """
-        if image_paths is None:
-            image_paths = self.candidate_images(self.budget_spinbox.value())
         self.last_predicted_images = list(image_paths)
-        self.predicted_ever.update(image_paths)
-        self.record_outcome(candidates=len(image_paths),
+        # Predictions too, or a pass that adds none would keep the last one's
+        self.record_outcome(candidates=len(image_paths), predictions=0, predicted_on=0, repeats=0,
                             skipped=dict(self.last_skipped),
                             threshold=self.main_window.get_uncertainty_thresh())
         if not image_paths:
-            # What acquisition passed over is the whole explanation here.
-            self.show_status("Active Learning: no images left to predict on. "
+            # What the search passed over is the whole explanation here.
+            self.show_status("Active Learning: found no images to predict on. "
                              + self.skipped_note(self.last_skipped))
             return
 

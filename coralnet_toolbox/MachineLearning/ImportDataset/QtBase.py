@@ -8,6 +8,9 @@ import rasterio
 import shutil
 import ujson as json
 
+import torch
+from torchvision.ops import box_iou
+
 from PyQt5 import sip
 from PyQt5.QtCore import Qt, QPointF, QObject, QThread, pyqtSignal
 from PyQt5.QtWidgets import (QFileDialog, QApplication, QMessageBox, QVBoxLayout, QGroupBox,
@@ -31,6 +34,11 @@ MASK_EXTENSIONS = ('.png', '.tif', '.tiff')
 
 from coralnet_toolbox.QtProgressBar import ProgressBar
 from coralnet_toolbox.Icons import get_icon, get_window_icon
+from coralnet_toolbox.utilities import find_copies, plural
+
+# How much of an annotation with the same label has to be covered for an
+# imported one to be the same object (IoU of their boxes).
+SAME_OBJECT_IOU = 0.5
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -204,6 +212,33 @@ def _annotation_key(raw_ann_data):
     else:
         geometry = tuple((round(x, 4), round(y, 4)) for x, y in raw_ann_data["points"])
     return (kind, raw_ann_data["class_name"], geometry)
+
+
+def _without_known_objects(annotations, known):
+    """The annotations of one image that are not in the project yet.
+
+    An imported annotation is left out when a confirmed one with the same label
+    sits on the same spot. The project's version may have been corrected since
+    the dataset was made, so that is the one to keep. Unreviewed predictions do
+    not count: they are replaced when predictions are run again.
+    """
+    def box(annotation):
+        corner, opposite = annotation.get_bounding_box_top_left(), annotation.get_bounding_box_bottom_right()
+        return corner.x(), corner.y(), opposite.x(), opposite.y()
+
+    boxes = {}
+    for annotation in known:
+        if annotation.verified and isinstance(annotation, (RectangleAnnotation, PolygonAnnotation)):
+            boxes.setdefault(annotation.label.id, []).append(box(annotation))
+
+    new = []
+    for annotation in annotations:
+        same_label = boxes.get(annotation.label.id)
+        if same_label and box_iou(torch.tensor([box(annotation)], dtype=torch.float32),
+                                  torch.tensor(same_label, dtype=torch.float32)).max() >= SAME_OBJECT_IOU:
+            continue
+        new.append(annotation)
+    return new
 
 
 def _message_with_details(parent, icon, title, text, details):
@@ -383,7 +418,7 @@ class DatasetProcessor(QObject):
 
     def __init__(self, yaml_path, output_folder, task, import_as, rename_on_conflict=False,
                  excluded_classes=None, image_import_policy='annotated_only', copy_images=True,
-                 sample_size=None, coco_dataset=None, parent=None):
+                 sample_size=None, coco_dataset=None, project_images=(), parent=None):
         super().__init__(parent)
         self.yaml_path = yaml_path
         # A COCO dataset the dialog already read (see coco_format), or None for
@@ -399,6 +434,10 @@ class DatasetProcessor(QObject):
         self.image_import_policy = image_import_policy
         # None imports everything found; an int keeps that many images at random.
         self.sample_size = sample_size
+        # The images already in the project, for the 'project_only' policy, and
+        # how many of the dataset's were not among them.
+        self.project_images = list(project_images)
+        self.not_in_project = 0
         self.is_running = True
         self.parsing_errors = []  # To collect errors instead of printing
         # Exact-duplicate label lines dropped while parsing, reported at the end.
@@ -427,7 +466,11 @@ class DatasetProcessor(QObject):
                 if self.coco_dataset is not None and not any(image['path'] for image in self.coco_dataset['images']):
                     self.error.emit("None of the annotation file's images were found on disk. "
                                     "Pick the folder that holds them under Images.")
-                elif self.image_import_policy == 'annotated_only':
+                elif self.image_import_policy == 'project_only' and self.not_in_project:
+                    self.error.emit(f"None of the dataset's {plural(self.not_in_project, 'annotated image')} "
+                                    "are in the project.\n\nThey are matched by file, so an image that was "
+                                    "resized or saved again does not count as the same one.")
+                elif self.image_import_policy in ('annotated_only', 'project_only'):
                     self.error.emit("No valid image/label pairs found in the dataset.")
                 else:
                     self.error.emit("No images found in the dataset.")
@@ -479,18 +522,23 @@ class DatasetProcessor(QObject):
 
         'images_only' discovers like 'all' and then drops every sidecar, so the
         later stages see no labels or masks at all: nothing is parsed, no mask
-        is copied, and no annotation is created.
+        is copied, and no annotation is created. 'project_only' discovers like
+        'annotated_only' and then keeps the images the project has.
         """
         sidecar_kind = 'masks' if self.task == 'semantic' else 'labels'
         # Only a copying import has an output folder to keep out of its own scan.
         exclude_dirs = [self.output_folder] if self.output_folder else []
         images_only = self.image_import_policy == 'images_only'
+        project_only = self.image_import_policy == 'project_only'
         source_map = discover_dataset_files(self.yaml_path,
-                                            image_import_policy='all' if images_only else self.image_import_policy,
+                                            image_import_policy=('all' if images_only else 'annotated_only'
+                                                                 if project_only else self.image_import_policy),
                                             exclude_dirs=exclude_dirs,
                                             sidecar_kind=sidecar_kind)
         if images_only:
             source_map = dict.fromkeys(source_map)
+        if project_only:
+            source_map = self._on_project_images(source_map)
 
         if self.sample_size and self.sample_size < len(source_map):
             # Sorted first so the draw depends only on the seed and not on the
@@ -499,6 +547,20 @@ class DatasetProcessor(QObject):
             source_map = {path: source_map[path] for path in chosen}
 
         return source_map
+
+    def _on_project_images(self, source_map):
+        """The dataset's images that the project has, under the project's own paths.
+
+        Everything after this then works on the project's images. They are
+        matched by file, because a shared name proves nothing: two videos can
+        have frames called the same.
+        """
+        copies = find_copies(source_map, self.project_images)
+        self.not_in_project = len(source_map) - len(copies)
+        matched = {}
+        for path, project_path in copies.items():
+            matched.setdefault(project_path, source_map[path])
+        return matched
 
     def _find_coco_source_files(self):
         """Map each COCO image found on disk to its annotations.
@@ -525,12 +587,15 @@ class DatasetProcessor(QObject):
             if image['path'] is None:
                 continue
             annotations = annotations_by_image.get(image['id'], [])
-            if self.image_import_policy == 'annotated_only' and not annotations:
+            if self.image_import_policy in ('annotated_only', 'project_only') and not annotations:
                 continue
             if self.image_import_policy == 'images_only':
                 source_map[image['path']] = None
             else:
                 source_map[image['path']] = {'image': image, 'annotations': annotations}
+
+        if self.image_import_policy == 'project_only':
+            source_map = self._on_project_images(source_map)
 
         if self.sample_size and self.sample_size < len(source_map):
             chosen = random.sample(sorted(source_map), self.sample_size)
@@ -810,6 +875,7 @@ class Base(QDialog):
         self.output_folder = None
         self.sample_size = None
         self.images_only = False
+        self.project_only = False
         self.class_checkboxes = []
         # The value each checkbox's class has in the dataset: the YOLO class
         # index, or the COCO category id. Parallel to class_checkboxes.
@@ -963,10 +1029,18 @@ class Base(QDialog):
         self.import_images_only_radio.setToolTip("Import all images found in the dataset and ignore their label files or masks.\n"
                                                  "Useful for annotating from scratch or testing a model on unseen images.")
         self.import_images_only_radio.toggled.connect(self.update_annotation_widgets)
+        self.import_project_images_radio = QRadioButton("Only images already in the project")
+        self.import_project_images_radio.setToolTip("Add the dataset's annotations to images the project already has.\n"
+                                                    "No images are imported or copied. They are matched by file, so an\n"
+                                                    "image that was resized or saved again is not found.\n"
+                                                    "Annotations already confirmed on the same spot with the same label\n"
+                                                    "are kept, and the dataset's version is left out.")
+        self.import_project_images_radio.toggled.connect(self.update_output_widgets)
         self.import_annotated_images_radio.setChecked(True)
         image_rule_layout.addWidget(self.import_annotated_images_radio)
         image_rule_layout.addWidget(self.import_all_images_radio)
         image_rule_layout.addWidget(self.import_images_only_radio)
+        image_rule_layout.addWidget(self.import_project_images_radio)
 
         # Sampling is applied on top of whichever rule is selected above, so the
         # subset is drawn from the images that rule already accepted.
@@ -1035,7 +1109,10 @@ class Base(QDialog):
 
     def update_output_widgets(self):
         """Grey out the destination fields when nothing is being written."""
-        copying = self.copy_images_radio.isChecked()
+        importing_images = not self.import_project_images_radio.isChecked()
+        self.copy_images_radio.setEnabled(importing_images)
+        self.import_in_place_radio.setEnabled(importing_images)
+        copying = importing_images and self.copy_images_radio.isChecked()
         for widget in (self.output_dir_row_label,
                        self.output_dir_label,
                        self.browse_output_button,
@@ -1290,7 +1367,9 @@ class Base(QDialog):
 
     def start_processing(self):
         """Validate inputs, check for duplicates, and start the worker thread."""
-        copy_images = self.copy_images_radio.isChecked()
+        # Nothing to copy when the images are the project's own
+        self.project_only = self.import_project_images_radio.isChecked()
+        copy_images = self.copy_images_radio.isChecked() and not self.project_only
         rename_files = False
 
         if not self.dataset_path_edit.text():
@@ -1368,6 +1447,8 @@ class Base(QDialog):
             image_import_policy = 'images_only'
         elif self.import_all_images_radio.isChecked():
             image_import_policy = 'all'
+        elif self.project_only:
+            image_import_policy = 'project_only'
         else:
             image_import_policy = 'annotated_only'
         # Kept on the dialog so the completion message can describe the import.
@@ -1397,6 +1478,7 @@ class Base(QDialog):
             copy_images=copy_images,
             sample_size=self.sample_size,
             coco_dataset=self.coco_dataset,
+            project_images=self.image_window.raster_manager.image_paths if self.project_only else (),
         )
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
@@ -1439,6 +1521,9 @@ class Base(QDialog):
             # to remove and the count is always zero here.
             self.on_mask_processing_complete(raw_annotations, image_paths, parsing_errors)
             return
+
+        # Read now: the progress bars below let the worker be torn down
+        not_in_project = self.worker.not_in_project if self.worker is not None else 0
 
         progress_bar = ProgressBar(self, title="Adding Data to Project...")
         progress_bar.show()
@@ -1492,6 +1577,18 @@ class Base(QDialog):
         # Single UI refresh for the whole batch (avoids per-label flashing).
         self.main_window.label_window.refresh_after_batch_add()
 
+        already_there = 0
+        if self.project_only:
+            by_image = {}
+            for annotation in newly_created_annotations:
+                by_image.setdefault(annotation.image_path, []).append(annotation)
+            found = len(newly_created_annotations)
+            newly_created_annotations = [
+                annotation for path, annotations in by_image.items()
+                for annotation in _without_known_objects(annotations,
+                                                         self.annotation_window.get_image_annotations(path))]
+            already_there = found - len(newly_created_annotations)
+
         # 2. Add all created annotations to the project in a single batch operation
         if newly_created_annotations:
             progress_bar.set_title("Adding annotations to project...")
@@ -1514,13 +1611,24 @@ class Base(QDialog):
         self.image_window.filter_images()
 
         if added_paths:
-            last_image_path = added_paths[-1]
-            self.image_window.load_image_by_path(last_image_path)
+            # The project's own images were there before, so the view stays put
+            if not self.project_only:
+                self.image_window.load_image_by_path(added_paths[-1])
             for path in added_paths:
                 self.image_window.update_image_annotations(path)
             self.annotation_window.load_annotations()
 
         summary_message = "Dataset has been successfully imported."
+        if self.project_only:
+            summary_message = (f"Added {plural(len(newly_created_annotations), 'annotation')} to "
+                               f"{plural(len({a.image_path for a in newly_created_annotations}), 'image')} "
+                               f"of the project.")
+            if already_there:
+                summary_message += (f"\n\n{plural(already_there, 'annotation')} left out, because the project "
+                                    f"has the same label confirmed on the same spot.")
+            if not_in_project:
+                summary_message += (f"\n\n{plural(not_in_project, 'annotated image')} of the dataset "
+                                    f"left out, because the project does not have them.")
         if self.images_only:
             summary_message += f"\n\nImported {len(added_paths)} image(s) without annotations."
         if self.sample_size:

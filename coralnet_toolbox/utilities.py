@@ -1591,6 +1591,45 @@ def plural(count, singular, plural_form=None):
     return f"{count} {word}"
 
 
+def _same_file(path, other, sample=16384):
+    """Whether two files hold the same bytes, judged by size and three samples."""
+    try:
+        size = os.path.getsize(path)
+        if size != os.path.getsize(other):
+            return False
+        with open(path, 'rb') as a, open(other, 'rb') as b:
+            for start in (0, size // 2, max(0, size - sample)):
+                a.seek(start)
+                b.seek(start)
+                if a.read(sample) != b.read(sample):
+                    return False
+        return True
+    except OSError:
+        return False
+
+
+def find_copies(paths, known_paths):
+    """Which of `paths` are files already among `known_paths`, as {path: known path}.
+
+    Finds copies in other folders too, by name, size and contents. Name and size
+    are not enough on their own: uncompressed frames of two videos share both.
+    """
+    by_name = {}
+    for known in known_paths:
+        by_name.setdefault(os.path.basename(known).lower(), []).append(known)
+
+    copies = {}
+    for path in paths:
+        namesakes = by_name.get(os.path.basename(path).lower(), ())
+        if path in namesakes:
+            copies[path] = path
+            continue
+        known = next((known for known in namesakes if _same_file(path, known)), None)
+        if known is not None:
+            copies[path] = known
+    return copies
+
+
 def console_user(error_msg, parent=None):
     """
     Display an error message to the user via both terminal and GUI dialog.
