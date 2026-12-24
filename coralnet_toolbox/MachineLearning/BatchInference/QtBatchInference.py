@@ -703,6 +703,9 @@ class BatchInferenceDialog(QDialog):
         self.setWindowIcon(get_window_icon("coralnet.svg"))
         self.setWindowTitle("Batch Inference")
         self.resize(500, 500)
+        # Sized by its own showEvent, so the event filter's fit_dialog leaves it alone
+        self.setProperty("fitted", True)
+        self._height_fitted = False
         # Keep this dialog on top so users can update highlights while it is open
         try:
             self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
@@ -878,6 +881,13 @@ class BatchInferenceDialog(QDialog):
         except Exception:
             pass
 
+        # Only now are the sections that do not apply hidden. Until then the layout
+        # asks for all of them at once, about twice the height that is needed.
+        if not self._height_fitted:
+            self._height_fitted = True
+            self.layout.activate()
+            self.resize(self.width(), self.layout.totalHeightForWidth(self.width()))
+
     # What each task does, shown under the intro in the Information box. Feature
     # is keyed by its action, since Extract and Densify do different things.
     TASK_INFO = {
@@ -908,7 +918,10 @@ class BatchInferenceDialog(QDialog):
         # Top-aligned: the label reserves room for its longest text (see
         # _reserve_stable_height), so shorter texts shouldn't float mid-box.
         self.info_label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        self.info_label.setToolTip("Run a deployed model on multiple selected images to generate automatic predictions.\nResults can be saved directly to the project.")
+        self.info_label.setToolTip(
+            "Run a deployed model on multiple selected images to generate automatic\n"
+            "predictions.\n"
+            "Results can be saved directly to the project.")
         layout.addWidget(self.info_label)
         group_box.setLayout(layout)
         self.layout.addWidget(group_box)
@@ -1022,7 +1035,10 @@ class BatchInferenceDialog(QDialog):
         self.all_combo = QComboBox()
         self.all_combo.addItems(["True", "False"])
         self.all_combo.setCurrentText("False")
-        self.all_combo.setToolTip("Generate predictions for ALL annotations.\nTrue: Classify model will predict labels for all annotations (including already-verified).")
+        self.all_combo.setToolTip(
+            "Generate predictions for ALL annotations.\n"
+            "True: Classify model will predict labels for all annotations (including\n"
+            "already-verified).")
         layout.addRow("Predict All Annotations:", self.all_combo)
 
         # Keep the two options mutually exclusive, like the old radio checkboxes
@@ -1047,7 +1063,10 @@ class BatchInferenceDialog(QDialog):
         self.densify_reject_spin.setRange(0.0, 1.0)
         self.densify_reject_spin.setSingleStep(0.02)
         self.densify_reject_spin.setValue(0.0)
-        self.densify_reject_spin.setToolTip("Pixels whose best similarity to any class is below this stay unlabeled.\n0 labels every pixel. The same reject threshold as the Feature Select tool's multi-class mode.")
+        self.densify_reject_spin.setToolTip(
+            "Pixels whose best similarity to any class is below this stay unlabeled.\n"
+            "0 labels every pixel. The same reject threshold as the Feature Select\n"
+            "tool's multi-class mode.")
         self._feature_form.addRow("Reject Threshold:", self.densify_reject_spin)
 
         self.densify_min_classes_spin = QSpinBox()
@@ -1120,8 +1139,8 @@ class BatchInferenceDialog(QDialog):
         self.video_keyframes_combo.addItems(["True", "False"])
         self.video_keyframes_combo.setCurrentText("False")
         self.video_keyframes_combo.setToolTip(
-            "Set to True to restrict inference to frames marked as keyframes "
-            "(within the range/stride above)"
+            "Set to True to restrict inference to frames marked as keyframes (within\n"
+            "the range/stride above)"
         )
 
         # Reset button

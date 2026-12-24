@@ -493,11 +493,13 @@ class DeployGeneratorDialog(QDialog):
         self.imgsz_spinbox.setRange(512, 4096)
         self.imgsz_spinbox.setSingleStep(IMGSZ_STRIDE)
         self.imgsz_spinbox.setValue(self.imgsz)
-        self.imgsz_spinbox.setToolTip("Input image size for the See Anything model.\n"
-                                      "Larger sizes improve accuracy but increase processing time and memory usage.\n"
-                                      f"Rounded to a multiple of {IMGSZ_STRIDE}.\n"
-                                      "Examples embed differently at different sizes: examples from annotations\n"
-                                      "are embedded again at this size when a run starts; examples from the tool cannot be.")
+        self.imgsz_spinbox.setToolTip(
+            "Input image size for the See Anything model.\n"
+            "Larger sizes improve accuracy but increase processing time and memory usage.\n"
+            f"Rounded to a multiple of {IMGSZ_STRIDE}.\n"
+            "Examples embed differently at different sizes: examples from annotations\n"
+            "are embedded again at this size when a run starts; examples from the\n"
+            "tool cannot be.")
         layout.addRow("Image Size (imgsz):", self.imgsz_spinbox)
 
         # A torch.compile toggle was offered here and has been removed. It never
@@ -622,10 +624,12 @@ class DeployGeneratorDialog(QDialog):
 
         self.calibrate_button = QPushButton("Calibrate")
         self._calibrate_tooltip = (
-            "Add the label's verified images to the prompt and choose the confidence threshold,\n"
+            "Add the label's verified images to the prompt and choose the confidence\n"
+            "threshold,\n"
             "tested on some images left out of the prompt.\n"
             "Press it again after adding more annotations.\n"
-            "Only verified annotations are used. Objects nobody annotated count as false positives,\n"
+            "Only verified annotations are used. Objects nobody annotated count as\n"
+            "false positives,\n"
             "so the threshold may come out a little high.")
         self.calibrate_button.setToolTip(self._calibrate_tooltip)
         self.calibrate_button.clicked.connect(self.calibrate_prompt)

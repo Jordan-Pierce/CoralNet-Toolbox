@@ -265,7 +265,10 @@ class Base(QDialog):
         self.fraction_spinbox.setMaximum(1.0)
         self.fraction_spinbox.setValue(1.0)
         self.fraction_spinbox.setSingleStep(0.1)
-        self.fraction_spinbox.setToolTip("Fraction of calibration dataset to use (0.01 to 1.0).\nUse smaller fractions (e.g., 0.1) for faster calibration with acceptable accuracy.")
+        self.fraction_spinbox.setToolTip(
+            "Fraction of calibration dataset to use (0.01 to 1.0).\n"
+            "Use smaller fractions (e.g., 0.1) for faster calibration with acceptable\n"
+            "accuracy.")
         int8_form_layout.addRow("Fraction (fraction):", self.fraction_spinbox)
 
         self.int8_groupbox.setLayout(int8_form_layout)

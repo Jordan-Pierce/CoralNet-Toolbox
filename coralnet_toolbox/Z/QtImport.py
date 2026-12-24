@@ -7,7 +7,7 @@ from PyQt5.QtGui import QColor, QIcon, QDrag, QPixmap, QPainter, QBrush
 from PyQt5.QtWidgets import (QApplication, QDialog, QVBoxLayout, QHBoxLayout, QTableWidget, 
                              QTableWidgetItem, QHeaderView, QLabel, QPushButton, QListWidget, 
                              QAbstractItemView, QFileDialog, QSplitter, QMessageBox,
-                             QGroupBox, QFormLayout, QScrollArea, QMenu, QComboBox)
+                             QGroupBox, QFormLayout, QScrollArea, QMenu, QComboBox, QSizePolicy)
 
 from coralnet_toolbox.Icons import get_icon, get_window_icon
 from coralnet_toolbox.utilities import (
@@ -338,7 +338,7 @@ class ZImportDialog(QDialog):
         layout.addWidget(info_label)
         
         group_box.setLayout(layout)
-        group_box.setMaximumHeight(170)
+        group_box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         self.main_layout.addWidget(group_box)
 
     def setup_pairing_layout(self):
@@ -545,8 +545,8 @@ class ZImportDialog(QDialog):
             if z_data_type and z_data_type == self._default_z_data_type(img_path):
                 raster_type = self.raster_types.get(img_path, '')
                 item_data_type.setToolTip(
-                    f"Set from the raster type ({raster_type}). "
-                    f"Double-click to change it (depth/elevation)."
+                    f"Set from the raster type ({raster_type}). Double-click to change it\n"
+                    "(depth/elevation)."
                 )
             else:
                 item_data_type.setToolTip("Double-click to set data type (depth/elevation)")

@@ -32,7 +32,9 @@ class Semantic(Base):
 
         # Dataset YAML
         self.dataset_edit = QLineEdit()
-        self.dataset_edit.setToolTip("Path to the dataset YAML file defining training/val/test splits and class definitions")
+        self.dataset_edit.setToolTip(
+            "Path to the dataset YAML file defining training/val/test splits and\n"
+            "class definitions")
         self.dataset_button = QPushButton("Browse...")
         self.dataset_button.setToolTip("Select a dataset YAML file")
         self.dataset_button.clicked.connect(self.browse_dataset_yaml)

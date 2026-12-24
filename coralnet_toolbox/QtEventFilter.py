@@ -1,6 +1,65 @@
+import textwrap
+
 from PyQt5.QtCore import Qt, QObject, QEvent
-from PyQt5.QtWidgets import (QApplication, QLineEdit, QAbstractSpinBox,
-                             QPlainTextEdit, QTextEdit, QComboBox)
+from PyQt5.QtWidgets import (QApplication, QLineEdit, QAbstractSpinBox, QDialog,
+                             QPlainTextEdit, QTextEdit, QComboBox, QToolTip, QWidget)
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Constants
+# ----------------------------------------------------------------------------------------------------------------------
+
+
+# Longest tooltip line, in characters. Qt wraps rich text by itself, plain text never.
+TOOLTIP_WIDTH = 80
+
+# How much of the screen's height a dialog may grow to; the rest is its title bar
+DIALOG_SCREEN_FRACTION = 0.9
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Functions
+# ----------------------------------------------------------------------------------------------------------------------
+
+
+def wrap_tooltip(text: str) -> str:
+    """Break the lines of a plain text tooltip that are too long to read comfortably."""
+    if Qt.mightBeRichText(text):
+        return text
+    lines = []
+    for line in text.split("\n"):
+        if len(line) > TOOLTIP_WIDTH:
+            line = textwrap.fill(line, TOOLTIP_WIDTH, break_long_words=False, break_on_hyphens=False)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def fit_dialog(dialog: QDialog) -> None:
+    """Grow a dialog that is about to open too short for what is in it.
+
+    Word-wrapped labels do not report the height they need at the dialog's width,
+    so a dialog given a fixed starting size cuts them off and squashes the rows
+    under them. Only ever grows, and only the first time, so a size the user has
+    chosen since is kept.
+    """
+    if dialog.property("fitted") or dialog.isMaximized():
+        return
+    dialog.setProperty("fitted", True)
+
+    # Many of our dialogs store their layout as self.layout, hiding the method
+    layout = QWidget.layout(dialog)
+    screen = dialog.screen() or QApplication.primaryScreen()
+    if layout is None or screen is None:
+        return
+    layout.activate()
+    width = max(dialog.width(), layout.totalMinimumSize().width())
+    if layout.hasHeightForWidth():
+        height = layout.totalHeightForWidth(width)
+    else:
+        height = layout.totalSizeHint().height()
+    height = min(height, int(screen.availableGeometry().height() * DIALOG_SCREEN_FRACTION))
+    if height > dialog.height():
+        dialog.resize(width, height)
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -153,6 +212,20 @@ class GlobalEventFilter(QObject):
 
     def eventFilter(self, obj, event):
         try:
+            if event.type() == QEvent.Show:
+                # Ours only: message boxes and file pickers size themselves
+                if isinstance(obj, QDialog) and type(obj).__module__.startswith("coralnet_toolbox"):
+                    fit_dialog(obj)
+                return False
+
+            if event.type() == QEvent.ToolTip:
+                text = obj.toolTip() if isinstance(obj, QWidget) else ""
+                wrapped = wrap_tooltip(text)
+                if wrapped == text:
+                    return False
+                QToolTip.showText(event.globalPos(), wrapped, obj)
+                return True
+
             # Handle keyboard events
             if event.type() == QEvent.KeyPress:
                 # Ctrl+Alt switches between Select and the annotation tool.

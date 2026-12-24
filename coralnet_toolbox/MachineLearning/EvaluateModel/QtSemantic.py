@@ -47,7 +47,9 @@ class Semantic(Base):
         layout.addRow("Existing Model:", model_layout)
 
         self.dataset_edit = QLineEdit()
-        self.dataset_edit.setToolTip("Path to the dataset YAML file defining validation/test splits and class definitions")
+        self.dataset_edit.setToolTip(
+            "Path to the dataset YAML file defining validation/test splits and class\n"
+            "definitions")
         self.dataset_button = QPushButton("Browse...")
         self.dataset_button.setToolTip("Select a dataset YAML file")
         self.dataset_button.clicked.connect(self.browse_dataset_yaml)

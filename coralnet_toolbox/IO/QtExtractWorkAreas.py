@@ -327,8 +327,9 @@ class ExtractWorkAreas(QDialog):
         self.output_dir_edit = QLineEdit()
         if self.eligible_rows:
             self.output_dir_edit.setText(os.path.dirname(self.eligible_rows[0]['path']))
-        self.output_dir_edit.setToolTip("Folder to save into. Each Parent Image's Work Area Images go in a "
-                                        "subfolder named after it.")
+        self.output_dir_edit.setToolTip(
+            "Folder to save into. Each Parent Image's Work Area Images go in a\n"
+            "subfolder named after it.")
         self.output_dir_button = QPushButton("Browse...")
         self.output_dir_button.clicked.connect(self.browse_output_dir)
         self.output_dir_button.setToolTip("Browse for an output folder.")
@@ -344,8 +345,9 @@ class ExtractWorkAreas(QDialog):
         else:
             self.prefix_edit.setEnabled(False)
             self.prefix_edit.setPlaceholderText("Each Parent Image's file name")
-        self.prefix_edit.setToolTip("Work Area Images are named prefix_x_y_width_height, from where each work "
-                                    "area sits.")
+        self.prefix_edit.setToolTip(
+            "Work Area Images are named prefix_x_y_width_height, from where each work\n"
+            "area sits.")
         layout.addRow("Prefix:", self.prefix_edit)
 
         self.format_combo = QComboBox()
@@ -370,8 +372,9 @@ class ExtractWorkAreas(QDialog):
 
         self.skip_empty_combo = QComboBox()
         self.skip_empty_combo.addItems(["True", "False"])
-        self.skip_empty_combo.setToolTip("Leave out work areas with no data or a single flat color, "
-                                         "such as an orthomosaic's blank corners.")
+        self.skip_empty_combo.setToolTip(
+            "Leave out work areas with no data or a single flat color, such as an\n"
+            "orthomosaic's blank corners.")
         layout.addRow("Skip Empty Work Areas:", self.skip_empty_combo)
 
         self.include_annotations_combo = QComboBox()
@@ -402,13 +405,15 @@ class ExtractWorkAreas(QDialog):
         buttons_layout = QHBoxLayout()
 
         self.extract_button = QPushButton("Save Only")
-        self.extract_button.setToolTip("Writes the Work Area Images to disk only. They are not linked to the "
-                                       "Parent Image and cannot be merged back.")
+        self.extract_button.setToolTip(
+            "Writes the Work Area Images to disk only. They are not linked to the\n"
+            "Parent Image and cannot be merged back.")
         self.extract_button.clicked.connect(lambda: self.extract(import_after=False))
 
         self.extract_import_button = QPushButton("Save and Import")
-        self.extract_import_button.setToolTip("Writes the Work Area Images and adds them to this project, linked "
-                                              "to the Parent Image so they can be merged back.")
+        self.extract_import_button.setToolTip(
+            "Writes the Work Area Images and adds them to this project, linked to the\n"
+            "Parent Image so they can be merged back.")
         self.extract_import_button.clicked.connect(lambda: self.extract(import_after=True))
 
         self.cancel_button = QPushButton("Cancel")

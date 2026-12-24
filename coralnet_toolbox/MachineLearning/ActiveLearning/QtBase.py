@@ -295,12 +295,13 @@ PU_SUFFIX = "  (no PU)"
 # Ultralytics cache modes, as the Train Model dialog presents them.
 CACHE_OPTIONS = (
     ("False", False,
-     "cache=False: disables image caching completely. Lowest RAM usage, slowest training."),
+     "cache=False: disables image caching completely. Lowest RAM usage,\n"
+     "slowest training."),
     ("True / ram", True,
-     "cache=True or cache='ram': caches preprocessed images in system RAM. "
+     "cache=True or cache='ram': caches preprocessed images in system RAM.\n"
      "Fastest training, highest RAM usage."),
     ("disk", "disk",
-     "cache='disk': caches preprocessed images on disk. Minimal RAM usage, "
+     "cache='disk': caches preprocessed images on disk. Minimal RAM usage,\n"
      "moderate training speed."),
 )
 
@@ -656,7 +657,7 @@ class Base(QDialog):
 
         self.setWindowIcon(get_window_icon("coralnet.svg"))
         self.setWindowTitle(f"Active Learning {TASK_LABELS.get(self.task, self.task)}")
-        self.resize(940, 700)
+        self.resize(1000, 700)
 
         # Kept above the main window, and given the buttons to get out of the
         # way with. The review pass drives the canvas -- opening an image, moving
@@ -896,6 +897,8 @@ class Base(QDialog):
         for column in (COL_INCLUDE, COL_VERIFIED, COL_TRAIN,
                        COL_VAL, COL_IMAGES, COL_AWAITING):
             header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
+        # The header and a few rows; the groups below would otherwise squeeze it flat
+        self.label_table.setMinimumHeight(app_theme.scale_int(150))
         layout.addWidget(self.label_table, 1)
 
         # Stated up front rather than discovered after five rounds: if objects
@@ -953,7 +956,7 @@ class Base(QDialog):
             "Choose a trained model to start from: your own weights, or the best.pt\n"
             "of an earlier session.\n"
             "The file is checked for this task before it is accepted, and a round\n"
-            "only ever reads it -- training writes to its own round folder.")
+            "only ever reads it; training writes to its own round folder.")
         self.browse_model_button.clicked.connect(self.browse_base_model)
 
         model_row = QHBoxLayout()
@@ -1832,6 +1835,8 @@ class Base(QDialog):
         header = self.history_table.horizontalHeader()
         for index in range(len(HISTORY_HEADERS)):
             header.setSectionResizeMode(index, QHeaderView.Stretch)
+        # The longest header, cut off when it only gets an equal share
+        header.setSectionResizeMode(HISTORY_HEADERS.index("Train Images"), QHeaderView.ResizeToContents)
         layout.addWidget(self.history_table)
 
         group_box.setLayout(layout)

@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (QFileDialog, QMessageBox, QCheckBox, QComboBox,
                              QSpinBox, QHeaderView, QScrollArea, QFrame,
                              QWidget, QApplication)
 
+from coralnet_toolbox import theme as app_theme
 from coralnet_toolbox.Annotations.QtRectangleAnnotation import RectangleAnnotation
 from coralnet_toolbox.Annotations.QtPolygonAnnotation import PolygonAnnotation
 from coralnet_toolbox.Annotations.QtPatchAnnotation import PatchAnnotation
@@ -249,8 +250,12 @@ class Base(QDialog):
         max_height = int(screen.availableGeometry().height() * 0.8)
         self.options_scroll.setMinimumHeight(min(options_hint.height(), max_height))
 
+        # Beside a wide options column, the table still needs room for its headers
+        width = self.options_scroll.minimumWidth() + app_theme.scale_int(760)
+        width = min(max(width, self.width()), int(screen.availableGeometry().width() * 0.95))
+
         # The minimum hint now tracks the options column, not the table
-        self.resize(self.width(), self.minimumSizeHint().height())
+        self.resize(width, self.minimumSizeHint().height())
 
     def showEvent(self, event):
         """
@@ -332,10 +337,13 @@ class Base(QDialog):
             self.format_combo = QComboBox()
             self.format_combo.addItems(["YOLO", "COCO"])
             self.format_combo.setToolTip(
-                "YOLO: train/, valid/ and test/ folders of images with their labels, and a data.yaml.\n"
+                "YOLO: train/, valid/ and test/ folders of images with their labels, and\n"
+                "a data.yaml.\n"
                 "Ready to train on in CoralNet-Toolbox.\n"
-                "COCO: train/, val/ and test/ folders of images, and one annotations/instances_<split>.json\n"
-                "per split, readable by most annotation and analysis tools.\n\n"
+                "COCO: train/, val/ and test/ folders of images, and one\n"
+                "annotations/instances_<split>.json per split, readable by most\n"
+                "annotation and analysis tools.\n"
+                "\n"
                 f"{COCO_NOT_FOR_TRAINING}")
             self.format_combo.currentIndexChanged.connect(self.on_export_format_changed)
             layout.addRow("Format:", self.format_combo)
@@ -465,7 +473,10 @@ class Base(QDialog):
         self.negative_samples_group = QButtonGroup(self)
 
         self.include_negatives_radio = QRadioButton("Include Negatives")
-        self.include_negatives_radio.setToolTip("Include images with NO annotations.\nUseful for training models to recognize negative examples (background/non-objects).")
+        self.include_negatives_radio.setToolTip(
+            "Include images with NO annotations.\n"
+            "Useful for training models to recognize negative examples\n"
+            "(background/non-objects).")
         self.exclude_negatives_radio = QRadioButton("Exclude Negatives")
         self.exclude_negatives_radio.setToolTip("Exclude images with NO annotations.\nOnly export images that have at least one annotation.")
 
@@ -495,8 +506,10 @@ class Base(QDialog):
         self.split_by_source_checkbox = QCheckBox("Split by source video")
         self.split_by_source_checkbox.setChecked(True)
         self.split_by_source_checkbox.setToolTip(
-            "Keep frames from the same source video together when splitting train, val, and test.\n"
-            "Prevents the model from seeing different frames from the same video across splits."
+            "Keep frames from the same source video together when splitting train,\n"
+            "val, and test.\n"
+            "Prevents the model from seeing different frames from the same video\n"
+            "across splits."
         )
         self.split_by_source_checkbox.stateChanged.connect(self.invalidate_split)
         layout.addWidget(self.split_by_source_checkbox)
@@ -632,6 +645,8 @@ class Base(QDialog):
         # Share it out instead; the checkbox column keeps only what it needs.
         header.setSectionResizeMode(QHeaderView.Stretch)
         header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        # The longest header, cut off when it only gets an equal share
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         # Note: No delegate needed - using widget-based checkboxes via setCellWidget
         layout.addWidget(self.label_counts_table)
 

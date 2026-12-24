@@ -12,7 +12,7 @@ from shapely.ops import transform as shapely_transform
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor, QIntValidator
 from PyQt5.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QGroupBox, QFormLayout,
+    QDialog, QVBoxLayout, QHBoxLayout, QGroupBox, QFormLayout, QGridLayout,
     QCheckBox, QComboBox, QLineEdit, QPushButton, QFileDialog,
     QApplication, QMessageBox, QLabel, QWidget,
     QListWidget, QListWidgetItem, QTabWidget
@@ -66,7 +66,7 @@ class ExportGeoJSONAnnotations(QDialog):
 
         self.setWindowIcon(get_window_icon("coralnet.svg"))
         self.setWindowTitle("Export Annotations to Geospatial Vector")
-        self.resize(420, 560)
+        self.resize(640, 560)
 
         # Create the main layout
         self.layout = QVBoxLayout(self)
@@ -101,14 +101,17 @@ class ExportGeoJSONAnnotations(QDialog):
     def setup_info_layout(self):
         """Simple information header."""
         info_label = QLabel(
-            "<b>Export Annotations to Geospatial Vector</b><br>"
             "Export annotations for rasterio-compatible images (e.g., .tif, .jpg, .png) to a GIS "
             "vector format. Georeferenced images export in real-world coordinates; non-georeferenced "
             "images can export in pixel coordinates. Choose a single merged file or one file per image."
         )
         info_label.setWordWrap(True)
-        info_label.setStyleSheet("margin-bottom: 5px;")
-        self.layout.addWidget(info_label)
+
+        group_box = QGroupBox("Information")
+        layout = QVBoxLayout()
+        layout.addWidget(info_label)
+        group_box.setLayout(layout)
+        self.layout.addWidget(group_box)
 
     def setup_output_configuration_layout(self):
         """Setup the format selector, export mode and output file/folder selection."""
@@ -163,9 +166,9 @@ class ExportGeoJSONAnnotations(QDialog):
         self.layout.addWidget(groupbox)
 
     def setup_annotation_layout(self):
-        """Setup annotation types in a vertical layout."""
+        """Setup the annotation types, two to a row."""
         groupbox = QGroupBox("Annotations to Include")
-        layout = QVBoxLayout()
+        layout = QGridLayout()
 
         # Points (patch annotations) — always exported as the patch's center-most point
         self.patch_checkbox = QCheckBox("Points")
@@ -173,25 +176,25 @@ class ExportGeoJSONAnnotations(QDialog):
         self.patch_checkbox.setToolTip(
             "Patch annotations, exported as the patch's center-most point."
         )
-        layout.addWidget(self.patch_checkbox)
+        layout.addWidget(self.patch_checkbox, 0, 0)
 
         # Rectangle
         self.rectangle_checkbox = QCheckBox("Rectangle")
         self.rectangle_checkbox.setChecked(True)
         self.rectangle_checkbox.setToolTip("Rectangle annotations (bounding boxes).")
-        layout.addWidget(self.rectangle_checkbox)
+        layout.addWidget(self.rectangle_checkbox, 0, 1)
 
         # Polygon
         self.polygon_checkbox = QCheckBox("Polygon")
         self.polygon_checkbox.setChecked(True)
         self.polygon_checkbox.setToolTip("Polygon annotations (free-form shapes).")
-        layout.addWidget(self.polygon_checkbox)
+        layout.addWidget(self.polygon_checkbox, 1, 0)
 
         # MultiPolygon
         self.multipolygon_checkbox = QCheckBox("MultiPolygon")
         self.multipolygon_checkbox.setChecked(True)
         self.multipolygon_checkbox.setToolTip("MultiPolygon annotations (multiple connected polygons).")
-        layout.addWidget(self.multipolygon_checkbox)
+        layout.addWidget(self.multipolygon_checkbox, 1, 1)
 
         groupbox.setLayout(layout)
         self.layout.addWidget(groupbox)
@@ -210,7 +213,8 @@ class ExportGeoJSONAnnotations(QDialog):
         self.coord_combo.addItem("Native raster CRS", "native")
         self.coord_combo.addItem("Pixel coordinates", "pixel")
         self.coord_combo.setToolTip(
-            "WGS84 (lat/lon): reproject everything to EPSG:4326 for web maps (Leaflet/Mapbox).\n"
+            "WGS84 (lat/lon): reproject everything to EPSG:4326 for web maps\n"
+            "(Leaflet/Mapbox).\n"
             "Native raster CRS: keep each image's own coordinate reference system.\n"
             "Pixel coordinates: ignore georeferencing and export raw image-space coordinates."
         )
@@ -226,12 +230,12 @@ class ExportGeoJSONAnnotations(QDialog):
         self.epsg_edit.setValidator(QIntValidator(1, 999999, self))
         self.epsg_edit.setPlaceholderText("e.g. 32717  (optional)")
         self.epsg_edit.setToolTip(
-            "For images that have georeferencing (e.g. a .jgw world file) but no CRS, assume this "
-            "EPSG code as their coordinate reference system so they can be reprojected.\n"
+            "For images that have georeferencing (e.g. a .jgw world file) but no CRS,\n"
+            "assume this EPSG code as their coordinate reference system so they can\n"
+            "be reprojected.\n"
             "Images that already have a CRS are unaffected. Leave blank to skip."
         )
         epsg_layout.addWidget(self.epsg_edit)
-        epsg_layout.addStretch()
         layout.addLayout(epsg_layout)
 
         # Styling
@@ -239,7 +243,8 @@ class ExportGeoJSONAnnotations(QDialog):
         self.style_checkbox.setChecked(True)
         self.style_checkbox.setToolTip(
             "Adds 'marker-color', 'stroke', and 'fill' fields from the label color.\n"
-            "These render automatically in GeoJSON web maps; in other formats they are plain columns."
+            "These render automatically in GeoJSON web maps; in other formats they\n"
+            "are plain columns."
         )
         layout.addWidget(self.style_checkbox)
 
@@ -289,7 +294,9 @@ class ExportGeoJSONAnnotations(QDialog):
         self.export_button.clicked.connect(self.export_data)
         self.export_button.setMinimumWidth(120)
         self.export_button.setMinimumHeight(30)
-        self.export_button.setToolTip("Export annotations to the selected vector format (GeoJSON, GeoPackage, or Shapefile).")
+        self.export_button.setToolTip(
+            "Export annotations to the selected vector format (GeoJSON, GeoPackage,\n"
+            "or Shapefile).")
 
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.clicked.connect(self.reject)

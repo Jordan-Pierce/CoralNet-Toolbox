@@ -77,7 +77,7 @@ class AuthenticateDialog(QDialog):
         layout = QVBoxLayout()
 
         # Create a QLabel with explanatory text and hyperlink
-        info_label = QLabel("Authenticate with CoralNet using your usename and password.")
+        info_label = QLabel("Authenticate with CoralNet using your username and password.")
 
         info_label.setOpenExternalLinks(True)
         info_label.setWordWrap(True)
@@ -106,7 +106,6 @@ class AuthenticateDialog(QDialog):
 
         # Add toggle button for password
         self.toggle_password_button = QPushButton("Show")
-        self.toggle_password_button.setFixedWidth(50)
         self.toggle_password_button.clicked.connect(self.toggle_password_visibility)
         self.toggle_password_button.setToolTip("Toggle password visibility.\nClick to show or hide the password.")
         password_layout.addWidget(self.toggle_password_button)
@@ -133,7 +132,6 @@ class AuthenticateDialog(QDialog):
 
         # Add toggle button for token
         self.toggle_token_button = QPushButton("Show")
-        self.toggle_token_button.setFixedWidth(50)
         self.toggle_token_button.clicked.connect(self.toggle_token_visibility)
         self.toggle_token_button.setToolTip("Toggle token visibility.\nClick to show or hide the authentication token.")
         token_layout.addWidget(self.toggle_token_button)

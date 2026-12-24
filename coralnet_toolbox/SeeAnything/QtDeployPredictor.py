@@ -239,7 +239,11 @@ class DeployPredictorDialog(QDialog):
 
         # Set the default model
         self.model_combo.setCurrentIndex(standard_models.index(DEFAULT_MODEL))
-        self.model_combo.setToolTip("Choose a See Anything (YOLOE) model variant.\nSmall: faster. Large: slower, and not always more accurate.\nDefault: 11s, which did as well as or better than 11m and 11l on the data tested.")
+        self.model_combo.setToolTip(
+            "Choose a See Anything (YOLOE) model variant.\n"
+            "Small: faster. Large: slower, and not always more accurate.\n"
+            "Default: 11s, which did as well as or better than 11m and 11l on the\n"
+            "data tested.")
         model_select_layout.addRow("Model:", self.model_combo)
 
         tab_widget.addTab(model_select_tab, "Select Model")

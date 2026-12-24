@@ -150,8 +150,10 @@ class FilterTab(QWidget):
         # The list
         self.list = FilterList(self)
         self.list.setHeaderLabels([filt.noun[0].capitalize(), "Annotations"])
-        self.list.setToolTip("Click, Ctrl+click, Shift+click or drag to select. Ctrl+A selects every row shown.\n"
-                             "Only annotations in the selected rows pass.")
+        self.list.setToolTip(
+            "Click, Ctrl+click, Shift+click or drag to select. Ctrl+A selects every\n"
+            "row shown.\n"
+            "Only annotations in the selected rows pass.")
         self._populate(spec, current_value)
         self.list.itemSelectionChanged.connect(self._on_selection_changed)
         layout.addWidget(self.list, 1)
@@ -308,7 +310,7 @@ class AnnotationFilterDialog(QDialog):
         self.setWindowIcon(get_window_icon("coralnet.svg"))
         self.setWindowTitle("Filter Annotations")
         self.setObjectName("AnnotationFilterDialog")
-        self.resize(app_theme.scale_int(520), app_theme.scale_int(520))
+        self.resize(app_theme.scale_int(580), app_theme.scale_int(520))
 
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:

@@ -89,7 +89,7 @@ class ExportViscoreAnnotations(QDialog):
         layout.addWidget(self.create_voting_options())
 
         tab.setLayout(layout)
-        self.tab_widget.addTab(tab, "Export JSON")
+        self.tab_widget.addTab(tab, "Export CSV")
 
     def create_voting_options(self):
         """Create and return the voting options group."""

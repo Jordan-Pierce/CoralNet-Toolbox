@@ -308,7 +308,6 @@ class DeployPredictorDialog(QDialog):
 
         self.status_bar = QLabel("No model loaded")
         # Centred in the box, which stretches to level the columns
-        self.status_bar.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.status_bar)
 
         group_box.setLayout(layout)

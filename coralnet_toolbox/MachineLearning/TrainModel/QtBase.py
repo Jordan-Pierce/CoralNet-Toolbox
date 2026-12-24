@@ -982,8 +982,8 @@ class Base(QDialog):
             "scores as a false positive. The epoch with the best recall is kept as\n"
             "weights/recall_best.pt beside best.pt.\n\n"
             + ("Measured on detection only. The mechanism is identical on\n"
-               "segmentation -- it masks the same classification loss, and leaves\n"
-               "the mask loss on your polygons alone -- but the size of the\n"
+               "segmentation: it masks the same classification loss, and leaves\n"
+               "the mask loss on your polygons alone, but the size of the\n"
                "mAP-for-recall trade there has not been measured.\n\n"
                if self.task != 'detect' else "")
             + PU_MODELS_NOTE)
@@ -1033,7 +1033,10 @@ class Base(QDialog):
         
         self.import_button = QPushButton("Import YAML")
         self.import_button.clicked.connect(self.import_parameters)
-        self.import_button.setToolTip("Load training parameters from a previously saved YAML file.\nUseful for reproducing training runs or applying settings across multiple experiments.")
+        self.import_button.setToolTip(
+            "Load training parameters from a previously saved YAML file.\n"
+            "Useful for reproducing training runs or applying settings across\n"
+            "multiple experiments.")
         import_export_layout.addWidget(self.import_button)
 
         self.export_button = QPushButton("Export YAML")
@@ -1076,7 +1079,11 @@ class Base(QDialog):
         self.patience_spinbox.setMinimum(1)
         self.patience_spinbox.setMaximum(1000)
         self.patience_spinbox.setValue(30)
-        self.patience_spinbox.setToolTip("Number of epochs with no improvement after which training stops (early stopping).\nPrevents overfitting and reduces wasted computation.\nDefault: 30 epochs.")
+        self.patience_spinbox.setToolTip(
+            "Number of epochs with no improvement after which training stops (early\n"
+            "stopping).\n"
+            "Prevents overfitting and reduces wasted computation.\n"
+            "Default: 30 epochs.")
         form_layout.addRow("Patience:", self.patience_spinbox)
 
         # Imgsz
@@ -1098,7 +1105,11 @@ class Base(QDialog):
         # Single Class (cls)
         self.single_class_combo = create_bool_combo()
         self.single_class_combo.setCurrentText("False")  # Default to False
-        self.single_class_combo.setToolTip("If True, treat all objects as a single class (useful for presence/absence detection).\nIf False, distinguish between different object classes.\nDefault: False (multi-class).")
+        self.single_class_combo.setToolTip(
+            "If True, treat all objects as a single class (useful for\n"
+            "presence/absence detection).\n"
+            "If False, distinguish between different object classes.\n"
+            "Default: False (multi-class).")
         form_layout.addRow("Single Class:", self.single_class_combo)
 
         # Mask Ratio
@@ -1106,7 +1117,10 @@ class Base(QDialog):
         self.mask_ratio_spinbox.setMinimum(1)
         self.mask_ratio_spinbox.setMaximum(32)
         self.mask_ratio_spinbox.setValue(4)
-        self.mask_ratio_spinbox.setToolTip("Downsample ratio for segmentation masks, affecting the resolution of masks used during training\n(e.g., 1 is native, 4 is 1/4th the resolution).")
+        self.mask_ratio_spinbox.setToolTip(
+            "Downsample ratio for segmentation masks, affecting the resolution of\n"
+            "masks used during training\n"
+            "(e.g., 1 is native, 4 is 1/4th the resolution).")
         form_layout.addRow("Mask Ratio:", self.mask_ratio_spinbox)
 
         # Weighted Dataset
@@ -1148,7 +1162,13 @@ class Base(QDialog):
         self.freeze_layers_spinbox.setMaximum(1.0)
         self.freeze_layers_spinbox.setSingleStep(0.01)
         self.freeze_layers_spinbox.setValue(0.0)
-        self.freeze_layers_spinbox.setToolTip("Fraction of encoder layers to freeze for transfer learning (0.0 to 1.0).\n0.0 = train all layers, 0.5 = freeze bottom 50%, 1.0 = freeze all.\nA torchvision backbone (EfficientNet-B0, CoralNet's weights) counts its own stages.\nA DINOv2 backbone is always frozen, so this is ignored for it.\nUseful when training on small datasets.")
+        self.freeze_layers_spinbox.setToolTip(
+            "Fraction of encoder layers to freeze for transfer learning (0.0 to 1.0).\n"
+            "0.0 = train all layers, 0.5 = freeze bottom 50%, 1.0 = freeze all.\n"
+            "A torchvision backbone (EfficientNet-B0, CoralNet's weights) counts its\n"
+            "own stages.\n"
+            "A DINOv2 backbone is always frozen, so this is ignored for it.\n"
+            "Useful when training on small datasets.")
         form_layout.addRow("Freeze Layers:", self.freeze_layers_spinbox)
 
         # Dropout
@@ -1172,7 +1192,12 @@ class Base(QDialog):
         self.workers_spinbox.setMaximum(64)
         # Not 0: that decodes every image and mask one at a time while the GPU waits
         self.workers_spinbox.setValue(min(8, os.cpu_count() or 1))
-        self.workers_spinbox.setToolTip("Number of worker processes for parallel data loading.\n0 = load data in the main process, which is much slower, especially on large images.\nLower it if training runs out of system memory. Recommended: Number of CPU cores or fewer.")
+        self.workers_spinbox.setToolTip(
+            "Number of worker processes for parallel data loading.\n"
+            "0 = load data in the main process, which is much slower, especially on\n"
+            "large images.\n"
+            "Lower it if training runs out of system memory. Recommended: Number of\n"
+            "CPU cores or fewer.")
         form_layout.addRow("Workers:", self.workers_spinbox)
 
         # Cache
@@ -1281,11 +1306,14 @@ class Base(QDialog):
         combo = QComboBox()
         cache_options = [
             ("False", False,
-             "cache=False: disables image caching completely. Lowest RAM usage, slowest training."),
+             "cache=False: disables image caching completely. Lowest RAM usage,\n"
+             "slowest training."),
             ("True / ram", True,
-             "cache=True or cache='ram': caches preprocessed images in system RAM. Fastest training, highest RAM usage."),
+             "cache=True or cache='ram': caches preprocessed images in system RAM.\n"
+             "Fastest training, highest RAM usage."),
             ("disk", "disk",
-             "cache='disk': caches preprocessed images on disk. Minimal RAM usage, moderate training speed."),
+             "cache='disk': caches preprocessed images on disk. Minimal RAM usage,\n"
+             "moderate training speed."),
         ]
 
         for text, value, tooltip in cache_options:

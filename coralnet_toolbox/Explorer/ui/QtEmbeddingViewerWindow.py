@@ -341,7 +341,10 @@ class EmbeddingViewerWindow(QWidget):
         self.category_combo.addItems(["Color Features", "YOLO", "DINO", "CLIP", "Live Models"])
         self.category_combo.currentTextChanged.connect(self._on_category_changed)
         self.category_combo.setMinimumWidth(120)
-        self.category_combo.setToolTip("Select feature extraction model category:\nColor Features (colour, or colour + texture), YOLO (classification), DINO (DINOv2/v3), CLIP (BioCLIP), or Live Models")
+        self.category_combo.setToolTip(
+            "Select feature extraction model category:\n"
+            "Color Features (colour, or colour + texture), YOLO (classification),\n"
+            "DINO (DINOv2/v3), CLIP (BioCLIP), or Live Models")
         toolbar.addWidget(self.category_combo)
 
         # Model Selection (dynamically populated)
@@ -592,7 +595,8 @@ class EmbeddingViewerWindow(QWidget):
         self.mask_background_combo.addItems(["True", "False"])
         self.mask_background_combo.setCurrentText("False")
         self.mask_background_combo.setToolTip(
-            "Deep models only: fill a polygon's crop outside the polygon with its mean colour,\n"
+            "Deep models only: fill a polygon's crop outside the polygon with its\n"
+            "mean colour,\n"
             "so a thin or diagonal polygon is not embedded as its neighbours.\n"
             "Color features always use the polygon's own pixels."
         )
@@ -602,8 +606,10 @@ class EmbeddingViewerWindow(QWidget):
         self.rotation_average_combo.addItems(["True", "False"])
         self.rotation_average_combo.setCurrentText("False")
         self.rotation_average_combo.setToolTip(
-            "Deep models only: average the features of the crop rotated by 0, 90, 180 and 270 degrees,\n"
-            "so the same surface at another angle (e.g. texture atlas charts) lands in the same place.\n"
+            "Deep models only: average the features of the crop rotated by 0, 90, 180\n"
+            "and 270 degrees,\n"
+            "so the same surface at another angle (e.g. texture atlas charts) lands\n"
+            "in the same place.\n"
             "Four times slower. Color features are already rotation-invariant."
         )
         general_form.addRow("Rotation-invariant:", self.rotation_average_combo)
@@ -642,7 +648,8 @@ class EmbeddingViewerWindow(QWidget):
 
         umap_n_neighbors_tooltip = (
             "Number of neighbors used by UMAP.\n"
-            "Higher values capture more global structure; lower values focus on local structure."
+            "Higher values capture more global structure; lower values focus on local\n"
+            "structure."
         )
         self.umap_n_neighbors_row, self.umap_n_neighbors_slider, _ = self._create_slider_row(
             2, 150, 15,

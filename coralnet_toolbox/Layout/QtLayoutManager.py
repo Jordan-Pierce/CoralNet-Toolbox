@@ -67,7 +67,7 @@ class SaveLayoutDialog(QDialog):
         layout.addLayout(button_layout)
         
         self.setLayout(layout)
-        self.resize(250, 80)
+        self.resize(340, 80)
     
     def on_save(self):
         """Validate and save layout name."""

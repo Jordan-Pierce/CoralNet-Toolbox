@@ -59,6 +59,7 @@ class ScaleToolDialog(QDialog):
         """Create the 'Set Scale' tab for XY calibration."""
         tab = QWidget()
         layout = QVBoxLayout(tab)
+        layout.setContentsMargins(0, 0, 0, 0)
         
         # Add Information groupbox
         info_groupbox = QGroupBox("Information")

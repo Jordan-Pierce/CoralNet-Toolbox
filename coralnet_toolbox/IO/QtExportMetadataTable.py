@@ -84,15 +84,18 @@ class ExportMetadataTable(QDialog):
     def setup_info_layout(self):
         """Simple information header."""
         info_label = QLabel(
-            "<b>Export Metadata to CSV</b><br>"
             "Write one row per annotation, combining the built-in values derived from "
             "its geometry (area, perimeter, morphology, 3D) with the custom fields you "
             "defined. Filter by images, labels, and annotation types, and choose which "
             "columns to include."
         )
         info_label.setWordWrap(True)
-        info_label.setStyleSheet("margin-bottom: 5px;")
-        self.layout.addWidget(info_label)
+
+        group_box = QGroupBox("Information")
+        layout = QVBoxLayout()
+        layout.addWidget(info_label)
+        group_box.setLayout(layout)
+        self.layout.addWidget(group_box)
 
     def setup_file_path_layout(self):
         """Setup file path selection."""

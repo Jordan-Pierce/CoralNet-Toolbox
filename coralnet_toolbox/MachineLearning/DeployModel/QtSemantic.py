@@ -229,8 +229,9 @@ class Semantic(Base):
         self.auto_vectorize_checkbox = QCheckBox("Convert output to vector polygons")
         self.auto_vectorize_checkbox.setChecked(False)
         self.auto_vectorize_checkbox.setToolTip(
-            "Cannot be used at the same time as Predict 'background' class.\n\n"
-            "The area threshold applies to the polygons this produces, so it is only "
+            "Cannot be used at the same time as Predict 'background' class.\n"
+            "\n"
+            "The area threshold applies to the polygons this produces, so it is only\n"
             "active while this is ticked.")
         layout.addRow("Auto-vectorize:", self.auto_vectorize_checkbox)
 
@@ -239,9 +240,10 @@ class Semantic(Base):
         self.split_touching_checkbox = QCheckBox("Split touching objects into separate polygons")
         self.split_touching_checkbox.setChecked(False)
         self.split_touching_checkbox.setToolTip(
-            "Separates touching objects of the same class, so a clump becomes one "
-            "polygon per object. Only cuts where the shape narrows, so sheets and "
-            "lobed colonies stay whole.\n\n"
+            "Separates touching objects of the same class, so a clump becomes one\n"
+            "polygon per object. Only cuts where the shape narrows, so sheets and\n"
+            "lobed colonies stay whole.\n"
+            "\n"
             "Runs before the area threshold, which then measures the split objects."
         )
         layout.addRow("Split objects:", self.split_touching_checkbox)

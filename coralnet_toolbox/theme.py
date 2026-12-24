@@ -410,15 +410,6 @@ QComboBox::drop-down {
     border: none;
     width: 22px;
 }
-QComboBox::down-arrow {
-    image: none;
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-top: 5px solid #7b8ec8;
-    width: 0;
-    height: 0;
-    margin-right: 6px;
-}
 QComboBox QAbstractItemView {
     background-color: #1a1d28;
     border: 1px solid #3d5aad;
@@ -453,7 +444,7 @@ QCheckBox {
 QCheckBox::indicator {
     width: 14px;
     height: 14px;
-    border: 1px solid #3a3f58;
+    border: 1px solid #4a5270;
     border-radius: 3px;
     background: #1a1d28;
 }
@@ -464,17 +455,65 @@ QCheckBox::indicator:checked {
 QCheckBox::indicator:hover {
     border-color: #5090ff;
 }
+
+/* Left to Fusion, an unchecked box in a list and an unselected radio button are
+   outlined in a shade of the background and cannot be seen. */
+QListView::indicator, QTreeView::indicator, QTableView::indicator {
+    width: 12px;
+    height: 12px;
+    border: 1px solid #4a5270;
+    border-radius: 3px;
+    background: #1a1d28;
+}
+QListView::indicator:checked, QTreeView::indicator:checked, QTableView::indicator:checked {
+    background-color: #3d7aed;
+    border-color: #3d7aed;
+}
+QRadioButton {
+    spacing: 8px;
+}
+QRadioButton::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #4a5270;
+    border-radius: 7px;
+    background: #1a1d28;
+}
+QRadioButton::indicator:checked {
+    border-color: #3d7aed;
+    background: qradialgradient(cx: 0.5, cy: 0.5, radius: 0.5, fx: 0.5, fy: 0.5,
+                                stop: 0 #3d7aed, stop: 0.55 #3d7aed, stop: 0.65 #1a1d28);
+}
+QRadioButton::indicator:hover {
+    border-color: #5090ff;
+}
 QCheckBox:disabled,
 QRadioButton:disabled {
     color: #6b738b;
 }
-QCheckBox:disabled::indicator,
-QRadioButton:disabled::indicator {
+/* The state goes after the subcontrol: written before it, Qt applies the rule to
+   the whole widget, enabled or not. */
+QCheckBox::indicator:disabled,
+QRadioButton::indicator:disabled {
     background: #11151e;
-    border-color: #252b3c;
+    border-color: #2e3348;
+}
+QCheckBox::indicator:checked:disabled {
+    background: #2e4a90;
+    border-color: #2e4a90;
+}
+QRadioButton::indicator:checked:disabled {
+    border-color: #2e4a90;
+    background: qradialgradient(cx: 0.5, cy: 0.5, radius: 0.5, fx: 0.5, fy: 0.5,
+                                stop: 0 #2e4a90, stop: 0.55 #2e4a90, stop: 0.65 #11151e);
 }
 
 /* ── Labels ─────────────────────────────────────────────────── */
+/* A group box is darker than a plain widget, so without these every label,
+   check box and row container shows as a lighter patch inside one. */
+QLabel, QCheckBox, QRadioButton, QSlider, QDialog .QWidget, QDialog QStackedWidget {
+    background-color: transparent;
+}
 QLabel#monoLabel {
     font-family: "JetBrains Mono", monospace;
     font-size: 12px;
@@ -621,6 +660,11 @@ QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
     width: 8px;
     height: 8px;
 }}
+QComboBox::down-arrow {{
+    image: url("{SPINBOX_DOWN_ARROW_ICON}");
+    width: 10px;
+    height: 10px;
+}}
 QLineEdit:read-only, QTextEdit:read-only, QPlainTextEdit:read-only {{
     background-color: {SURFACE_COLOR.name()};
     color: {TEXT_SECONDARY_COLOR.name()};
@@ -639,6 +683,11 @@ QTableView, QTreeView, QListView {{
 QTableView::item:selected, QTreeView::item:selected, QListView::item:selected {{
     background-color: {ACCENT_SOFT_COLOR.name()};
     color: {TEXT_BRIGHT_COLOR.name()};
+}}
+/* Sized to a table row; the usual height spills over the row below. */
+QTableView QComboBox {{
+    min-height: 20px;
+    padding: 2px 8px;
 }}
 QHeaderView::section {{
     background-color: {SURFACE_COLOR.name()};

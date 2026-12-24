@@ -186,7 +186,9 @@ class ImportMaskAnnotations(QDialog):
         # Scan button (outside groupbox)
         self.scan_button = QPushButton("Scan Masks")
         self.scan_button.clicked.connect(self.scan_masks)
-        self.scan_button.setToolTip("Scan the selected mask files to detect unique values and match them to project images.")
+        self.scan_button.setToolTip(
+            "Scan the selected mask files to detect unique values and match them to\n"
+            "project images.")
         parent_layout.addWidget(self.scan_button)
 
     def setup_mapping_table_layout(self, parent_layout=None):

@@ -125,9 +125,9 @@ class FeaturesDeployModelDialog(QDialog):
         self.resolution_combo.setCurrentIndex(default_res_idx if default_res_idx >= 0 else 0)
         self.resolution_combo.setToolTip(
             "Input size in pixels, as the edge of a square with the same area.\n"
-            "DINOv2/v3 "
-            "and ConvNeXt keep the image's aspect ratio. Larger gives a denser feature "
-            "grid and finer detail, but uses more VRAM/time (attention scales with tokens²)."
+            "DINOv2/v3 and ConvNeXt keep the image's aspect ratio. Larger gives a\n"
+            "denser feature grid and finer detail, but uses more VRAM/time (attention\n"
+            "scales with tokens²)."
         )
         options_layout.addRow("Input Resolution:", self.resolution_combo)
 
@@ -139,7 +139,7 @@ class FeaturesDeployModelDialog(QDialog):
         self.upsample_combo.addItems(["Off", "2x", "4x", "8x"])
         self.upsample_combo.setCurrentText("4x")
         self.upsample_combo.setToolTip(
-            "Densify the feature grid with AnyUp (https://github.com/wimmerth/anyup), "
+            "Densify the feature grid with AnyUp (https://github.com/wimmerth/anyup),\n"
             "using the RGB image as guidance. Capped at the input resolution.\n"
             "First use downloads the model via torch.hub (requires internet)."
         )

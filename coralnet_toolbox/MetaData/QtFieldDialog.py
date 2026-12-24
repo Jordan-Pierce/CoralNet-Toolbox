@@ -1,6 +1,6 @@
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QGroupBox,
                              QLineEdit, QComboBox, QPushButton, QMessageBox, QSpinBox,
-                             QDoubleSpinBox, QCheckBox, QPlainTextEdit, QLabel, QWidget)
+                             QDoubleSpinBox, QCheckBox, QPlainTextEdit, QLabel)
 
 from coralnet_toolbox.MetaData.QtMetaDataSchema import FIELD_TYPES
 from coralnet_toolbox.MetaData.QtMetaDataSchema import MetaDataField
@@ -139,12 +139,7 @@ class FieldDialogBase(QDialog):
         self.min_input.setRange(-1e12, 1e12)
         self.min_input.setEnabled(False)
         self.min_check.toggled.connect(self.min_input.setEnabled)
-        min_row = QHBoxLayout()
-        min_row.addWidget(self.min_check)
-        min_row.addWidget(self.min_input)
-        min_widget = QWidget()
-        min_widget.setLayout(min_row)
-        layout.addRow(min_widget)
+        layout.addRow(self.min_check, self.min_input)
 
         self.max_check = QCheckBox("Maximum")
         self.max_input = QDoubleSpinBox()
@@ -152,12 +147,7 @@ class FieldDialogBase(QDialog):
         self.max_input.setRange(-1e12, 1e12)
         self.max_input.setEnabled(False)
         self.max_check.toggled.connect(self.max_input.setEnabled)
-        max_row = QHBoxLayout()
-        max_row.addWidget(self.max_check)
-        max_row.addWidget(self.max_input)
-        max_widget = QWidget()
-        max_widget.setLayout(max_row)
-        layout.addRow(max_widget)
+        layout.addRow(self.max_check, self.max_input)
 
         self.step_input = QDoubleSpinBox()
         self.step_input.setDecimals(6)
@@ -234,19 +224,17 @@ class FieldDialogBase(QDialog):
         self.options_group.setVisible(is_choice)
         self.range_group.setVisible(is_number or is_string)
 
-        self.min_check.setVisible(is_number)
-        self.min_input.setVisible(is_number)
-        self.max_check.setVisible(is_number)
-        self.max_input.setVisible(is_number)
-        self.step_input.setVisible(is_number)
-        self.decimals_input.setVisible(field_type == 'float')
-        self.max_length_input.setVisible(is_string)
+        self.set_row_visible(self.min_input, is_number)
+        self.set_row_visible(self.max_input, is_number)
+        self.set_row_visible(self.step_input, is_number)
+        self.set_row_visible(self.decimals_input, field_type == 'float')
+        self.set_row_visible(self.max_length_input, is_string)
 
         # Default editor: a checkbox for bool, a combo for a single choice,
         # a line edit for everything else. A checklist default is left empty.
         self.default_bool.setVisible(field_type == 'bool')
-        self.default_choice.setVisible(field_type == 'choice')
-        self.default_text.setVisible(field_type not in ('bool', 'choice', 'multichoice'))
+        self.set_row_visible(self.default_choice, field_type == 'choice')
+        self.set_row_visible(self.default_text, field_type not in ('bool', 'choice', 'multichoice'))
         self.default_group.setVisible(field_type != 'multichoice')
 
         if field_type == 'date':
@@ -259,7 +247,24 @@ class FieldDialogBase(QDialog):
         if is_choice:
             self.refresh_default_options()
 
-        self.adjustSize()
+        self.fit_height()
+
+    @staticmethod
+    def set_row_visible(field, visible):
+        """Show or hide a form row: the field and the label beside it."""
+        field.setVisible(visible)
+        label = field.parentWidget().layout().labelForField(field)
+        if label is not None:
+            label.setVisible(visible)
+
+    def fit_height(self):
+        """Take the height the rows now showing need, keeping the width.
+
+        adjustSize() would also narrow the dialog, and leaves too little height
+        for the wrapped text at the top.
+        """
+        self.layout.activate()
+        self.resize(self.width(), self.layout.totalHeightForWidth(self.width()))
 
     def get_options(self):
         """Parse the options box into a de-duplicated list."""
@@ -409,7 +414,7 @@ class AddFieldDialog(FieldDialogBase):
             "The type you choose determines the editor shown in the Metadata panel."
             "<br><br>"
             "Only values that differ from the <b>default</b> are stored, so a field costs "
-            "nothing on annotations you never fill in -- choose the default accordingly."
+            "nothing on annotations you never fill in. Choose the default accordingly."
             "<br><br>"
             "The <b>name</b> is the column name used when exporting, and must be unique."
         )

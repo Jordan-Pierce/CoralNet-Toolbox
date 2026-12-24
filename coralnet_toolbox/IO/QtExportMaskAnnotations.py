@@ -288,7 +288,10 @@ class ExportMaskAnnotations(QDialog):
         self.file_format_combo.addItem(".tif", ".tif")
         self.file_format_combo.addItem("RLE (.txt)", ".txt")
         self.file_format_combo.currentTextChanged.connect(self.update_georef_availability)
-        self.file_format_combo.setToolTip("Output image format.\nPNG: Lossless, good compression. TIF: Supports georeferencing. RLE: Text-based encoding.")
+        self.file_format_combo.setToolTip(
+            "Output image format.\n"
+            "PNG: Lossless, good compression. TIF: Supports georeferencing. RLE:\n"
+            "Text-based encoding.")
         options_layout.addRow("File Format:", self.file_format_combo)
 
         # Georeferencing
@@ -404,9 +407,12 @@ class ExportMaskAnnotations(QDialog):
             "table is drawn over one above it."
         )
         order_note.setToolTip(
-            "Labels are painted in the order they appear in this table, starting at the top row\n"
-            "and working down. Where two annotations overlap, the one whose label sits further\n"
-            "down the table is the one you will see. Use Move Up / Move Down to reorder the rows;\n"
+            "Labels are painted in the order they appear in this table, starting at\n"
+            "the top row\n"
+            "and working down. Where two annotations overlap, the one whose label\n"
+            "sits further\n"
+            "down the table is the one you will see. Use Move Up / Move Down to\n"
+            "reorder the rows;\n"
             "this is about row position, not the assigned mask value.")
         order_note.setStyleSheet("color: #666;")
         order_note.setWordWrap(True)

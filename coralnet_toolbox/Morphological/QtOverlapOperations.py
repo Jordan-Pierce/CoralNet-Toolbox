@@ -207,8 +207,9 @@ class OverlapOperationsTab(QWidget):
         button_layout.setContentsMargins(0, 0, 0, 0)
 
         self.preview_button = QPushButton("Preview")
-        self.preview_button.setToolTip("Work out the changes without making them, and select the "
-                                       "affected annotations on the current image.")
+        self.preview_button.setToolTip(
+            "Work out the changes without making them, and select the affected\n"
+            "annotations on the current image.")
         self.preview_button.clicked.connect(self.preview)
         button_layout.addWidget(self.preview_button)
 

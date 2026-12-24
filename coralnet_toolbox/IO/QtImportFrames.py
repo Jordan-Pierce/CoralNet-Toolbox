@@ -912,8 +912,9 @@ class ImportFrames(QDialog):
             if current is None:
                 button.setToolTip("Open this video in the annotation window to use its current frame.")
             else:
-                button.setToolTip(f"Set the {which} to the frame shown in the video player "
-                                  f"(frame {current}, {self._format_frame_time(current)}).")
+                button.setToolTip(
+                    f"Set the {which} to the frame shown in the video player (frame {current},\n"
+                    f"{self._format_frame_time(current)}).")
 
     def _use_current_frame(self, which):
         current = self._current_player_frame()

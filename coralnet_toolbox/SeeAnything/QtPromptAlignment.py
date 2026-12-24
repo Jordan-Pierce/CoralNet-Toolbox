@@ -142,10 +142,10 @@ class TextPromptDialog(QDialog):
 
         self.suggest_button = QPushButton("Suggest from the boxes I drew")
         self.suggest_button.setToolTip(
-            "Scores the boxes currently drawn against every word the model knows and lists "
-            "the closest.\n"
-            "The best phrase is the one that finds the object, not necessarily "
-            "its real name, and not necessarily one of your labels."
+            "Scores the boxes currently drawn against every word the model knows and\n"
+            "lists the closest.\n"
+            "The best phrase is the one that finds the object, not necessarily its\n"
+            "real name, and not necessarily one of your labels."
         )
         self.suggest_button.clicked.connect(self.populate_suggestions)
         self.suggest_button.setEnabled(suggest is not None)

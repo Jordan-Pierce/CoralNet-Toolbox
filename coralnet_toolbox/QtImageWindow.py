@@ -516,7 +516,15 @@ class ImageWindow(QWidget):
         self.filter_combo.setCurrentIndex(-1)
         self.filter_combo.filterChanged.connect(self.schedule_filter)
         self.filter_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.filter_combo.setToolTip("Filter images by type (Image, Ortho, Video), Z-channel presence, predictions, annotation status, mask presence, checked state, and highlight state.\nSelect multiple filters to apply all criteria.\nNeeds Review shows images carrying annotations nobody has confirmed yet, which is where model predictions land.\nMarked Complete and Marked Negative show images marked in Active Learning.\nValidation shows the images Active Learning scores rounds on.")
+        self.filter_combo.setToolTip(
+            "Filter images by type (Image, Ortho, Video), Z-channel presence,\n"
+            "predictions, annotation status, mask presence, checked state, and\n"
+            "highlight state.\n"
+            "Select multiple filters to apply all criteria.\n"
+            "Needs Review shows images carrying annotations nobody has confirmed yet,\n"
+            "which is where model predictions land.\n"
+            "Marked Complete and Marked Negative show images marked in Active Learning.\n"
+            "Validation shows the images Active Learning scores rounds on.")
 
         # Setup filter/search controls
         self.search_layout.addRow("Filters:", self.filter_combo)
@@ -525,18 +533,24 @@ class ImageWindow(QWidget):
         self.search_bar_images = SearchableCheckableComboBox("Type to search images", self)
         self.search_bar_images.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.search_bar_images.filterChanged.connect(self.schedule_filter)
-        self.search_bar_images.setToolTip("Search for images by filename.\n"
-                                          "Type to narrow the list, then check one or more images (Enter checks the top match).\n"
-                                          "With images checked, shows any of them; with none checked, matches names containing the text.")
+        self.search_bar_images.setToolTip(
+            "Search for images by filename.\n"
+            "Type to narrow the list, then check one or more images (Enter checks the\n"
+            "top match).\n"
+            "With images checked, shows any of them; with none checked, matches names\n"
+            "containing the text.")
         self.search_layout.addRow("Search Images:", self.search_bar_images)
 
         # Setup label search
         self.search_bar_labels = SearchableCheckableComboBox("Type to search labels", self)
         self.search_bar_labels.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.search_bar_labels.filterChanged.connect(self.schedule_filter)
-        self.search_bar_labels.setToolTip("Search for images by annotation label name.\n"
-                                          "Type to narrow the list, then check one or more labels (Enter checks the top match).\n"
-                                          "With labels checked, shows images containing any of them; with none checked, matches labels containing the text.")
+        self.search_bar_labels.setToolTip(
+            "Search for images by annotation label name.\n"
+            "Type to narrow the list, then check one or more labels (Enter checks the\n"
+            "top match).\n"
+            "With labels checked, shows images containing any of them; with none\n"
+            "checked, matches labels containing the text.")
         self.search_layout.addRow("Search Labels:", self.search_bar_labels)
 
     def _init_info_widgets(self):

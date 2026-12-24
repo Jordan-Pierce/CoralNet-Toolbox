@@ -134,7 +134,7 @@ class Base(QDialog):
         
         self.setWindowIcon(get_window_icon("coralnet.svg"))
         self.setWindowTitle("Evaluate Model")
-        self.resize(900, 560)
+        self.resize(900, 440)
         
         self.setWindowFlags(Qt.Window |
                             Qt.WindowCloseButtonHint |
@@ -267,7 +267,11 @@ class Base(QDialog):
         self.iou_spinbox.setSingleStep(0.01)
         self.iou_spinbox.setDecimals(2)
         self.iou_spinbox.setValue(0.7)
-        self.iou_spinbox.setToolTip("Intersection over Union (IoU) threshold for matching predictions to ground truth (0.0 to 1.0).\nUsed to determine if a prediction is correct. Standard value: 0.5-0.7.\nHigher values are stricter (predictions must overlap more).")
+        self.iou_spinbox.setToolTip(
+            "Intersection over Union (IoU) threshold for matching predictions to\n"
+            "ground truth (0.0 to 1.0).\n"
+            "Used to determine if a prediction is correct. Standard value: 0.5-0.7.\n"
+            "Higher values are stricter (predictions must overlap more).")
         layout.addRow("IoU:", self.iou_spinbox)
 
         # Max detections

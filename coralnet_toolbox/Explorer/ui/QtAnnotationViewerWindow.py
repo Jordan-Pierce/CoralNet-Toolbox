@@ -183,12 +183,12 @@ class AnnotationViewerWindow(QWidget):
         self.sort_combo.insertSeparator(self.sort_combo.findText("Features"))
         self.sort_combo.currentTextChanged.connect(self._on_sort_changed)
         self.sort_combo.setMinimumWidth(100)
-        self.sort_combo.setToolTip("Sort annotations by: None (no sort), Label, Image, Confidence score, "
-                                   "Area size, Features (bins of similar-looking annotations, from the "
-                                   "embedding viewer's features).\n"
-                                   "Similarity to the selection is applied "
-                                   "automatically when you grow a selection by similarity in the embedding "
-                                   "viewer (Ctrl+Shift+Wheel)")
+        self.sort_combo.setToolTip(
+            "Sort annotations by: None (no sort), Label, Image, Confidence score,\n"
+            "Area size, Features (bins of similar-looking annotations, from the\n"
+            "embedding viewer's features).\n"
+            "Similarity to the selection is applied automatically when you grow a\n"
+            "selection by similarity in the embedding viewer (Ctrl+Shift+Wheel)")
         toolbar.addWidget(self.sort_combo)
 
         # Bin count for "Features"; shown only while that sort is active.

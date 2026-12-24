@@ -6,7 +6,7 @@ import random
 from contextlib import contextmanager
 
 from PyQt5.QtCore import QMimeData, QTimer, Qt, pyqtSignal, QRectF, pyqtProperty, QEvent, QPoint
-from PyQt5.QtGui import (QColor, QPainter, QPen, QBrush, QFontMetrics, QLinearGradient, QDrag)
+from PyQt5.QtGui import (QColor, QPainter, QPen, QBrush, QFontMetrics, QLinearGradient, QDrag, qGray)
 from PyQt5.QtWidgets import (QSizePolicy, QMessageBox, QCheckBox, QToolButton, QWidget, QHBoxLayout,
                              QVBoxLayout, QColorDialog, QLineEdit, QDialog,
                              QPushButton, QApplication, QScrollArea,
@@ -2457,6 +2457,12 @@ class LabelWindow(QWidget):
             label.set_count_bar(count, fraction)
 
 
+def color_button_style(color):
+    """Fill a button with a label's color, with text that can be read on it."""
+    text_color = "#000000" if qGray(color.rgb()) > 128 else "#ffffff"
+    return f"background-color: {color.name()}; color: {text_color};"
+
+
 class AddLabelDialog(QDialog):
     def __init__(self, label_window, parent=None):
         """Initialize the AddLabelDialog."""
@@ -2465,6 +2471,7 @@ class AddLabelDialog(QDialog):
 
         self.setWindowIcon(get_window_icon("coralnet.svg"))
         self.setWindowTitle("Add Label")
+        self.setMinimumWidth(app_theme.scale_int(320))
         self.setObjectName("AddLabelDialog")
 
         self.layout = QVBoxLayout(self)
@@ -2512,7 +2519,7 @@ class AddLabelDialog(QDialog):
 
     def update_color_button(self):
         """Update the color button's background color."""
-        self.color_button.setStyleSheet(f"background-color: {self.color.name()};")
+        self.color_button.setStyleSheet(color_button_style(self.color))
 
     def select_color(self):
         """Open a color dialog to select the label color."""
@@ -2550,6 +2557,7 @@ class EditLabelDialog(QDialog):
 
         self.setWindowIcon(get_window_icon("coralnet.svg"))
         self.setWindowTitle("Edit Label")
+        self.setMinimumWidth(app_theme.scale_int(320))
         self.setObjectName("EditLabelDialog")
 
         self.layout = QVBoxLayout(self)
@@ -2595,7 +2603,7 @@ class EditLabelDialog(QDialog):
 
     def update_color_button(self):
         """Update the color button's background color."""
-        self.color_button.setStyleSheet(f"background-color: {self.color.name()};")
+        self.color_button.setStyleSheet(color_button_style(self.color))
 
     def select_color(self):
         """Open a color dialog to select the label color."""

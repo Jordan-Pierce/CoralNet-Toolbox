@@ -730,7 +730,8 @@ class MainWindow(QMainWindow):
         # Active Learning for Instance Segmentation
         self.segment_active_learning_action = QAction("Segment", self)
         self.segment_active_learning_action.setToolTip(
-            "Train an instance segmentor on confirmed annotations, then let it propose more to review")
+            "Train an instance segmentor on confirmed annotations, then let it\n"
+            "propose more to review")
         self.segment_active_learning_action.triggered.connect(self.open_segment_active_learning_dialog)
         self.active_learning_menu.addAction(self.segment_active_learning_action)
 
@@ -935,27 +936,36 @@ class MainWindow(QMainWindow):
         
         # Define verbose tool descriptions
         self.tool_descriptions = {
-            "select": ("Select Tool\n\n"
-                       "Select, modify, and manage annotations.\n"
-                       "• Left-click to select annotations; hold Ctrl+left-click to select multiple.\n"
-                       "• Left-click and drag to move selected annotations.\n"
-                       "• Ctrl+click and drag to create a selection rectangle.\n"
-                       "• Ctrl+Shift to show resize handles for a selected Rectangle and Polygon annotations.\n"
-                       "• Ctrl+X to cut a selected annotation along a drawn line.\n"
-                       "• Ctrl+C to combine overlapping clusters of selected annotations "
-                       "(Ctrl+Shift+C to combine the whole selection into one).\n"
-                       "• Ctrl+Space to confirm selected annotations with top predictions.\n"
-                       "• Ctrl+Shift+mouse wheel to adjust polygon complexity.\n"
-                       "• Ctrl+Delete to remove selected annotations."),
+            "select": (
+                "Select Tool\n"
+                "\n"
+                "Select, modify, and manage annotations.\n"
+                "• Left-click to select annotations; hold Ctrl+left-click to select multiple.\n"
+                "• Left-click and drag to move selected annotations.\n"
+                "• Ctrl+click and drag to create a selection rectangle.\n"
+                "• Ctrl+Shift to show resize handles for a selected Rectangle and Polygon\n"
+                "  annotations.\n"
+                "• Ctrl+X to cut a selected annotation along a drawn line.\n"
+                "• Ctrl+C to combine overlapping clusters of selected annotations\n"
+                "  (Ctrl+Shift+C to combine the whole selection into one).\n"
+                "• Ctrl+Space to confirm selected annotations with top predictions.\n"
+                "• Ctrl+Shift+mouse wheel to adjust polygon complexity.\n"
+                "• Ctrl+Delete to remove selected annotations."),
             
-            "patch": ("Patch Tool\n\n"
-                      "Create point (patch) annotations centered at the cursor.\n"
-                      "• Left-click to place a patch at the mouse location.\n"
-                      "• Hold Ctrl and use the mouse wheel or use the Patch Size box to adjust patch size.\n"
-                      "• A semi-transparent preview shows the patch before placing it.\n"
-                      "• Press Ctrl+1 to toggle Live Classification mode (requires a loaded classification model).\n"
-                      "  In Live Classification mode, hover to see real-time predicted labels and confidence scores.\n"
-                      "  This is useful for identifying areas where the current model is uncertain (edge cases)."),
+            "patch": (
+                "Patch Tool\n"
+                "\n"
+                "Create point (patch) annotations centered at the cursor.\n"
+                "• Left-click to place a patch at the mouse location.\n"
+                "• Hold Ctrl and use the mouse wheel or use the Patch Size box to adjust\n"
+                "  patch size.\n"
+                "• A semi-transparent preview shows the patch before placing it.\n"
+                "• Press Ctrl+1 to toggle Live Classification mode (requires a loaded\n"
+                "  classification model).\n"
+                "  In Live Classification mode, hover to see real-time predicted labels\n"
+                "  and confidence scores.\n"
+                "  This is useful for identifying areas where the current model is\n"
+                "  uncertain (edge cases)."),
             
             "rectangle": ("Rectangle Tool\n\n"
                           "Create rectangular annotations by clicking and dragging.\n"
@@ -972,20 +982,26 @@ class MainWindow(QMainWindow):
                         "• Press Backspace or Esc to cancel the current polygon.\n"
                         "• A semi-transparent preview shows the polygon while drawing."),
             
-            "brush": ("Brush Tool\n\n"
-                      "Create freehand brush annotations by clicking and dragging.\n"
-                      "• Left-click to start; drag to paint brush strokes on the canvas; left-click again to finish.\n"
-                      "• Hold Ctrl and use the mouse wheel to adjust brush size.\n"
-                      "• Press Ctrl + Shift to switch between a circle and square brush shape.\n"
-                      "• A semi-transparent preview shows the brush stroke while drawing."),
+            "brush": (
+                "Brush Tool\n"
+                "\n"
+                "Create freehand brush annotations by clicking and dragging.\n"
+                "• Left-click to start; drag to paint brush strokes on the canvas;\n"
+                "  left-click again to finish.\n"
+                "• Hold Ctrl and use the mouse wheel to adjust brush size.\n"
+                "• Press Ctrl + Shift to switch between a circle and square brush shape.\n"
+                "• A semi-transparent preview shows the brush stroke while drawing."),
 
-            "erase": ("Erase Tool\n\n"
-                      "Erase pixels from mask annotations.\n"
-                      "• Left-click to start; drag to erase pixels; left-click again to finish.\n"
-                      "• Hold Ctrl and use the mouse wheel to adjust eraser size.\n"
-                      "• Press Ctrl + Shift to switch between a circle and square eraser shape.\n"
-                      "• Press Ctrl + (Backspace or Delete) to clear the mask annotation on the current image.\n"
-                      "• A semi-transparent preview shows the eraser while drawing."),
+            "erase": (
+                "Erase Tool\n"
+                "\n"
+                "Erase pixels from mask annotations.\n"
+                "• Left-click to start; drag to erase pixels; left-click again to finish.\n"
+                "• Hold Ctrl and use the mouse wheel to adjust eraser size.\n"
+                "• Press Ctrl + Shift to switch between a circle and square eraser shape.\n"
+                "• Press Ctrl + (Backspace or Delete) to clear the mask annotation on the\n"
+                "  current image.\n"
+                "• A semi-transparent preview shows the eraser while drawing."),
 
             "fill": ("Fill Tool\n\n"
                      "Fill contiguous regions in mask annotations.\n"
@@ -1007,20 +1023,27 @@ class MainWindow(QMainWindow):
                     "• Uncertainty can be adjusted in Parameters section.\n"
                     "• A SAM predictor must be deployed first."),
             
-            "see_anything": ("See Anything (YOLOE) Tool\n\n"
-                             "Uses YOLOE to detect / segment objects of interest based on visual or text prompts.\n"
-                             "• Left-click to create a working area, then click again to confirm.\n"
-                             "\t• Or, press Spacebar to create a working area for the current view.\n"
-                             "• Draw rectangles inside the working area to guide detection, or Ctrl+T for a text prompt.\n"
-                             "• Press Spacebar to generate detections from drawn rectangles or the prompt session.\n"
-                             "• Ctrl+Left-click a detection to add it as a positive example (more like this).\n"
-                             "• Ctrl+Right-click a detection to remove it and add it as a negative example (fewer like this).\n"
-                             "• Ctrl+Shift+Right-click a detection to drop / restore it (hold Ctrl+Shift to reveal dropped ones).\n"
-                             "• Ctrl+Mouse Wheel adjusts the confidence threshold (add Shift for finer steps).\n"
-                             "• Press Spacebar again to confirm annotations or apply SAM refinement.\n"
-                             "• Press Backspace or Esc to cancel current operation or clear annotations.\n"
-                             "• Ctrl+Shift+Backspace clears the whole prompt session.\n"
-                             "• A See Anything (YOLOE) predictor must be deployed first."),
+            "see_anything": (
+                "See Anything (YOLOE) Tool\n"
+                "\n"
+                "Uses YOLOE to detect / segment objects of interest based on visual or\n"
+                "text prompts.\n"
+                "• Left-click to create a working area, then click again to confirm.\n"
+                "\t• Or, press Spacebar to create a working area for the current view.\n"
+                "• Draw rectangles inside the working area to guide detection, or Ctrl+T\n"
+                "  for a text prompt.\n"
+                "• Press Spacebar to generate detections from drawn rectangles or the\n"
+                "  prompt session.\n"
+                "• Ctrl+Left-click a detection to add it as a positive example (more like this).\n"
+                "• Ctrl+Right-click a detection to remove it and add it as a negative\n"
+                "  example (fewer like this).\n"
+                "• Ctrl+Shift+Right-click a detection to drop / restore it (hold\n"
+                "  Ctrl+Shift to reveal dropped ones).\n"
+                "• Ctrl+Mouse Wheel adjusts the confidence threshold (add Shift for finer steps).\n"
+                "• Press Spacebar again to confirm annotations or apply SAM refinement.\n"
+                "• Press Backspace or Esc to cancel current operation or clear annotations.\n"
+                "• Ctrl+Shift+Backspace clears the whole prompt session.\n"
+                "• A See Anything (YOLOE) predictor must be deployed first."),
 
             "feature_select": ("Feature Select Tool\n\n"
                                 "Click-to-query dense-feature semantic similarity (heatmap overlay).\n"
@@ -1045,14 +1068,17 @@ class MainWindow(QMainWindow):
                                 "  with (same label at the patch center), so the mask fills them in.\n"
                                 "• A Feature model must be deployed first.\n"),
             
-            "work_area": ("Work Area Tool\n\n"
-                          "Defines regions for detection and segmentation models to run predictions on.\n"
-                          "• Left-click to create a working area, then left-click again to confirm.\n"
-                          "\t• Or, press Spacebar to create a work area from the current view.\n"
-                          "• Hold Ctrl+Shift to show delete buttons for existing work areas.\n"
-                          "• Press Ctrl+Shift+Backspace to clear all work areas.\n"
-                          "• Work areas can be used with Tile Batch Inference and other batch operations.\n"
-                          "• All work areas are automatically saved with the image in a Project (JSON) file."),
+            "work_area": (
+                "Work Area Tool\n"
+                "\n"
+                "Defines regions for detection and segmentation models to run predictions on.\n"
+                "• Left-click to create a working area, then left-click again to confirm.\n"
+                "\t• Or, press Spacebar to create a work area from the current view.\n"
+                "• Hold Ctrl+Shift to show delete buttons for existing work areas.\n"
+                "• Press Ctrl+Shift+Backspace to clear all work areas.\n"
+                "• Work areas can be used with Tile Batch Inference and other batch operations.\n"
+                "• All work areas are automatically saved with the image in a Project\n"
+                "  (JSON) file."),
 
         }
     
@@ -1183,9 +1209,8 @@ class MainWindow(QMainWindow):
         self.max_detections_spinbox.valueChanged.connect(self.update_max_detections)
         self.max_detections_spinbox.setToolTip(
             "Maximum number of detections kept after Ultralytics non-max suppression.\n"
-            "Lower values "
-            "reduce clutter and processing time; higher values allow more candidates to survive into "
-            "annotation creation.")
+            "Lower values reduce clutter and processing time; higher values allow\n"
+            "more candidates to survive into annotation creation.")
         # No trailing stretch, for the same reason as the combos below: it pinned
         # the field at its sizeHint while the area row widened the whole popup.
         self.max_detections_spinbox.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -1207,8 +1232,8 @@ class MainWindow(QMainWindow):
         self.boundary_tolerance_combo.currentIndexChanged.connect(self.update_boundary_tolerance)
         self.boundary_tolerance_combo.setToolTip(
             "Choose whether detections that touch a work-area edge should be preserved.\n"
-            "Keep retains "
-            "cut-off objects, while Ignore removes them to reduce seam duplicates across tiles.")
+            "Keep retains cut-off objects, while Ignore removes them to reduce seam\n"
+            "duplicates across tiles.")
         # No trailing stretch: it pinned the combo at its sizeHint, which now
         # reads as a stub because the area row has widened the whole popup.
         self.boundary_tolerance_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -1229,9 +1254,10 @@ class MainWindow(QMainWindow):
         self.uncertainty_value_label = QLabel(f"{self.uncertainty_thresh:.2f}")
         self.uncertainty_thresh_slider.valueChanged.connect(self.update_uncertainty_label)
         self.uncertainty_thresh_slider.setToolTip(
-            "Minimum confidence required before a prediction is accepted as a normal annotation.\n"
-            "Predictions below this value are treated as Review and can be surfaced for manual "
-            "inspection.")
+            "Minimum confidence required before a prediction is accepted as a normal\n"
+            "annotation.\n"
+            "Predictions below this value are treated as Review and can be surfaced\n"
+            "for manual inspection.")
         self.uncertainty_value_label.setToolTip(
             "Current uncertainty threshold value, shown as a 0.00 to 1.00 confidence cutoff.")
         uncertainty_layout = QHBoxLayout()
@@ -1251,8 +1277,8 @@ class MainWindow(QMainWindow):
         self.iou_thresh_slider.valueChanged.connect(self.update_iou_label)
         self.iou_thresh_slider.setToolTip(
             "Intersection-over-Union threshold used by non-max suppression.\n"
-            "Higher values keep more "
-            "overlapping detections; lower values remove duplicates more aggressively.")
+            "Higher values keep more overlapping detections; lower values remove\n"
+            "duplicates more aggressively.")
         self.iou_value_label.setToolTip(
             "Current IoU threshold value used for non-max suppression.")
         iou_layout = QHBoxLayout()
@@ -1277,11 +1303,13 @@ class MainWindow(QMainWindow):
         self.area_mode_combo.currentIndexChanged.connect(
             lambda index: self.update_area_thresh_mode(self.area_mode_combo.itemData(index)))
         self.area_mode_combo.setToolTip(
-            "Image %: the bounds are a share of each image's area, so the same setting picks out "
-            "a different physical size on every raster.\n\n"
-            "Real-world: the bounds are an absolute area, so one setting means the same size across "
-            "a whole dataset. Requires the raster to carry a scale - on an unscaled image the area "
-            "filter is skipped rather than applied wrongly.")
+            "Image %: the bounds are a share of each image's area, so the same\n"
+            "setting picks out a different physical size on every raster.\n"
+            "\n"
+            "Real-world: the bounds are an absolute area, so one setting means the\n"
+            "same size across a whole dataset. Requires the raster to carry a scale -\n"
+            "on an unscaled image the area filter is skipped rather than applied\n"
+            "wrongly.")
         self.area_threshold_min_slider = AreaTickSlider(Qt.Horizontal)
         self.area_threshold_min_slider.setMinimum(0)
         self.area_threshold_min_slider.setMaximum(AREA_SLIDER_STEPS)
@@ -1290,14 +1318,18 @@ class MainWindow(QMainWindow):
         self.area_threshold_min_slider.setValue(area_value_to_slider(min_val, self.area_thresh_mode))
         self.area_threshold_min_slider.valueChanged.connect(self.update_area_label)
         self.area_threshold_min_slider.setToolTip(
-            "Lower bound of the annotation area filter, as a fraction of the whole image area. "
-            "Objects smaller than this are removed after confidence and IoU filtering.\n\n"
-            "The slider is logarithmic: each tick is one decade, spanning 0.0001% up to 100% of "
-            "the image.\n\n"
-            "Select annotations on the canvas and their sizes are marked in red above the groove, "
-            "showing where to put the handle to include or exclude them. Dragging snaps clear of a "
-            "mark so nothing sits on the boundary; arrow keys move freely, and Alt inverts both - "
-            "Alt with an arrow jumps mark to mark, Alt while dragging skips the snap.")
+            "Lower bound of the annotation area filter, as a fraction of the whole\n"
+            "image area. Objects smaller than this are removed after confidence and\n"
+            "IoU filtering.\n"
+            "\n"
+            "The slider is logarithmic: each tick is one decade, spanning 0.0001% up\n"
+            "to 100% of the image.\n"
+            "\n"
+            "Select annotations on the canvas and their sizes are marked in red above\n"
+            "the groove, showing where to put the handle to include or exclude them.\n"
+            "Dragging snaps clear of a mark so nothing sits on the boundary; arrow\n"
+            "keys move freely, and Alt inverts both - Alt with an arrow jumps mark to\n"
+            "mark, Alt while dragging skips the snap.")
         self.area_threshold_max_slider = AreaTickSlider(Qt.Horizontal)
         self.area_threshold_max_slider.setMinimum(0)
         self.area_threshold_max_slider.setMaximum(AREA_SLIDER_STEPS)
@@ -1306,15 +1338,17 @@ class MainWindow(QMainWindow):
         self.area_threshold_max_slider.setValue(area_value_to_slider(max_val, self.area_thresh_mode))
         self.area_threshold_max_slider.valueChanged.connect(self.update_area_label)
         self.area_threshold_max_slider.setToolTip(
-            "Upper bound of the annotation area filter, as a fraction of the whole image area. "
-            "Objects larger than this are removed after confidence and IoU filtering.\n\n"
-            "The slider is logarithmic: each tick is one decade, spanning 0.0001% up to 100% of "
-            "the image.")
+            "Upper bound of the annotation area filter, as a fraction of the whole\n"
+            "image area. Objects larger than this are removed after confidence and\n"
+            "IoU filtering.\n"
+            "\n"
+            "The slider is logarithmic: each tick is one decade, spanning 0.0001% up\n"
+            "to 100% of the image.")
         self.area_threshold_label = QLabel(format_area_label(min_val, max_val))
         self.area_threshold_label.setToolTip(
             "Current area filter range.\n"
-            "The equivalent bounds for the open image - in real-world "
-            "units if that raster is scaled, otherwise in pixels - are reported in the status bar "
+            "The equivalent bounds for the open image - in real-world units if that\n"
+            "raster is scaled, otherwise in pixels - are reported in the status bar\n"
             "whenever the range changes.")
         # Selection churn is coalesced: a rubber-band drag emits a selection
         # change continuously, and each refresh measures polygon areas.
@@ -4269,7 +4303,10 @@ class DeviceSelectionDialog(QDialog):
         self.device_list = QListWidget()
         self.device_list.addItems(self.devices)
         self.device_list.setSelectionMode(QListWidget.SingleSelection)  # Allow only single selection
-        self.device_list.setToolTip("Select the compute device for ML operations.\nCPU: Slower but works everywhere. GPU: Fast with NVIDIA CUDA. MPS: Apple Metal for M-series Macs.")
+        self.device_list.setToolTip(
+            "Select the compute device for ML operations.\n"
+            "CPU: Slower but works everywhere. GPU: Fast with NVIDIA CUDA. MPS: Apple\n"
+            "Metal for M-series Macs.")
         layout.addWidget(self.device_list)
 
         self.ok_button = QPushButton("OK")

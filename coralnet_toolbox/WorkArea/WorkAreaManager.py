@@ -174,9 +174,11 @@ class WorkAreaManager(QDialog):
         self.edge_mode_combo.setToolTip(
             "How tiles meet the right and bottom edges of the usable area.\n"
             "Skip partial tiles: leave out tiles that would not fit whole.\n"
-            "Shift inward: add full size tiles slid against the edge, overlapping their neighbors.\n"
+            "Shift inward: add full size tiles slid against the edge, overlapping\n"
+            "their neighbors.\n"
             "Smaller edge tiles: cut the last column and row smaller, so tiles overlap\n"
-            "only by the amount set below. With no overlap, every pixel is in exactly one tile."
+            "only by the amount set below. With no overlap, every pixel is in exactly\n"
+            "one tile."
         )
         layout.addRow("Edge tiles:", self.edge_mode_combo)
 

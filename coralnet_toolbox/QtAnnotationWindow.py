@@ -290,7 +290,10 @@ class AnnotationWindow(BaseCanvas, MorphologicalMixin):
         self.view_dimensions_label = QLabel("View: 0 x 0")
         self.view_dimensions_label.setMinimumWidth(app_theme.scale_int(150))
         self.view_dimensions_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.view_dimensions_label.setToolTip("Dimensions of the visible area, in pixels.\nShown as height x width, clipped to the image bounds, so it shrinks as you zoom in.")
+        self.view_dimensions_label.setToolTip(
+            "Dimensions of the visible area, in pixels.\n"
+            "Shown as height x width, clipped to the image bounds, so it shrinks as\n"
+            "you zoom in.")
 
         # --- Scale ---
         self.scaled_dimensions_label = QLabel("Scale: 0 x 0")
@@ -328,7 +331,11 @@ class AnnotationWindow(BaseCanvas, MorphologicalMixin):
         self.colormap_dropdown.setCurrentIndex(0)
         self.colormap_dropdown.setFixedWidth(app_theme.scale_int(100))
         self.colormap_dropdown.setEnabled(False)
-        self.colormap_dropdown.setToolTip("Colormap for overlay visualization.\n'None' shows no colorization; other options apply scientific colormaps to the active overlay (Z-channel depth, or feature similarity when the Feature Select tool is active).")
+        self.colormap_dropdown.setToolTip(
+            "Colormap for overlay visualization.\n"
+            "'None' shows no colorization; other options apply scientific colormaps\n"
+            "to the active overlay (Z-channel depth, or feature similarity when the\n"
+            "Feature Select tool is active).")
         self.colormap_dropdown.currentTextChanged.connect(self.on_colormap_changed)
 
         self.colormap_opacity_slider = QSlider(Qt.Horizontal)

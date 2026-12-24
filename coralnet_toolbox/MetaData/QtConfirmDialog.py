@@ -82,7 +82,7 @@ DELETE_INFO = (
     "Deleting a metadata field removes it from the project schema and discards every "
     "value stored under it.<br><br>"
     "If you only want it out of the way, <b>hide</b> it instead using Show / Hide "
-    "Fields -- hidden fields keep their values and are still saved with the project."
+    "Fields: hidden fields keep their values and are still saved with the project."
 )
 
 EDIT_INFO = (

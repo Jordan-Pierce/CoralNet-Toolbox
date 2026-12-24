@@ -10,7 +10,7 @@ from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QPushButton,
                              QGroupBox, QTableWidget, QTableWidgetItem,
                              QHeaderView, QFileDialog, QLabel, QAbstractItemView,
                              QFormLayout, QComboBox, QSpinBox, QDoubleSpinBox, 
-                             QLineEdit, QWidget, QScrollArea, QFrame, QMessageBox, QTabWidget)
+                             QLineEdit, QWidget, QScrollArea, QFrame, QMessageBox, QTabWidget, QSizePolicy)
 
 from coralnet_toolbox.MachineLearning.RunLog import capture_run_log
 
@@ -155,7 +155,7 @@ class Base(QDialog):
 
         self.setWindowIcon(get_window_icon("coralnet.svg"))
         self.setWindowTitle("Pre-train Encoder (Self-Supervised Learning)")
-        self.resize(900, 600)  
+        self.resize(1000, 600)
 
         # Set window settings
         self.setWindowFlags(Qt.Window |
@@ -200,9 +200,12 @@ class Base(QDialog):
         
         # Add Training Parameters
         params_group = self.create_parameters_layout()
-        right_layout.addWidget(params_group)
-        
-        right_layout.addStretch()
+        right_layout.addWidget(params_group, 1)
+
+        # On a short screen the parameter list scrolls, rather than these being squashed
+        for group in (output_group, encoder_group, strategy_group):
+            group.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+
         content_layout.addLayout(right_layout, 1)  # stretch factor 1
         
         self.layout.addLayout(content_layout)
@@ -298,7 +301,9 @@ class Base(QDialog):
         # Initialization
         self.weights_combo = QComboBox()
         self.weights_combo.addItems(["Use Pre-trained Weights (.pt)", "Initialize from Scratch (.yaml)"])
-        self.weights_combo.setToolTip("Start from pre-trained weights for faster convergence, or from scratch for full learning.")
+        self.weights_combo.setToolTip(
+            "Start from pre-trained weights for faster convergence, or from scratch\n"
+            "for full learning.")
         standard_layout.addRow("Initialization:", self.weights_combo)
         
         tab_widget.addTab(standard_tab, "Standard")
@@ -308,7 +313,7 @@ class Base(QDialog):
         custom_layout = QFormLayout(custom_tab)
         
         self.custom_model_edit = QLineEdit()
-        self.custom_model_edit.setPlaceholderText("Optional path to custom .pt model")
+        self.custom_model_edit.setPlaceholderText("Optional .pt file")
         self.custom_model_edit.setReadOnly(True)
         self.custom_model_edit.setToolTip("Path to a custom .pt model file to use instead of standard models.\nWill override the 'Base Architecture' selection above.")
         self.custom_model_button = QPushButton("Browse...")
@@ -349,7 +354,10 @@ class Base(QDialog):
         self.ssl_method_combo.addItems(["Distillation", "SimCLR", "MAE", "DINO", "DINOv2", "BYOL", "MoCo"])
         self.ssl_method_combo.setCurrentText("Distillation")
         self.ssl_method_combo.currentTextChanged.connect(self.on_ssl_method_changed)
-        self.ssl_method_combo.setToolTip("Self-supervised learning method:\nDistillation: knowledge transfer from teacher. Others: contrastive or reconstruction-based learning.")
+        self.ssl_method_combo.setToolTip(
+            "Self-supervised learning method:\n"
+            "Distillation: knowledge transfer from teacher. Others: contrastive or\n"
+            "reconstruction-based learning.")
         layout.addRow("SSL Method:", self.ssl_method_combo)
 
         # Teacher Model (only for Distillation)
@@ -370,7 +378,8 @@ class Base(QDialog):
         
         # Set tooltip for teacher model
         teacher_tooltip = (
-            "Teacher model for knowledge distillation. We use a ViT-B/14 backbone from DINOv2 by default.\n"
+            "Teacher model for knowledge distillation. We use a ViT-B/14 backbone\n"
+            "from DINOv2 by default.\n"
             "Supported models: DINOv3 variants and DINOv2 variants."
         )
         self.teacher_model_combo.setToolTip(teacher_tooltip)
@@ -432,7 +441,8 @@ class Base(QDialog):
         self.epochs_spinbox.setValue(500)
         epochs_tooltip = (
             "Number of training epochs. Recommended: 100-3000 for standard datasets.\n"
-            "Distillation benefits from longer schedules; can extend to 10000 epochs for small datasets (<100k images)."
+            "Distillation benefits from longer schedules; can extend to 10000 epochs\n"
+            "for small datasets (<100k images)."
         )
         self.epochs_spinbox.setToolTip(epochs_tooltip)
         form_layout.addRow("Epochs:", self.epochs_spinbox)
@@ -453,7 +463,9 @@ class Base(QDialog):
         self.precision_combo = QComboBox()
         self.precision_combo.addItems(["bf16-mixed", "16-mixed", "32-true", "bf16-true"])
         self.precision_combo.setCurrentText("bf16-mixed")
-        precision_tooltip = "Numeric precision mode for training. bf16-mixed offers a good balance between speed and accuracy."
+        precision_tooltip = (
+            "Numeric precision mode for training. bf16-mixed offers a good balance\n"
+            "between speed and accuracy.")
         self.precision_combo.setToolTip(precision_tooltip)
         form_layout.addRow("Precision:", self.precision_combo)
 
@@ -462,15 +474,21 @@ class Base(QDialog):
         self.workers_spinbox.setMinimum(0)
         self.workers_spinbox.setMaximum(64)
         self.workers_spinbox.setValue(4)
-        self.workers_spinbox.setToolTip("Number of parallel workers for data loading.\n0 = main thread. Higher = faster loading (if CPU-bound). Adjust based on CPU availability.")
+        self.workers_spinbox.setToolTip(
+            "Number of parallel workers for data loading.\n"
+            "0 = main thread. Higher = faster loading (if CPU-bound). Adjust based on\n"
+            "CPU availability.")
         form_layout.addRow("Dataloader Workers:", self.workers_spinbox)
 
         # Resume Checkpoint
         self.resume_edit = QLineEdit()
-        self.resume_edit.setPlaceholderText("Optional path to .ckpt or .pt")
+        self.resume_edit.setPlaceholderText("Optional .ckpt or .pt")
         self.resume_button = QPushButton("Browse...")
         self.resume_button.clicked.connect(self.browse_resume_checkpoint)
-        self.resume_edit.setToolTip("Resume from a checkpoint (.ckpt) or load model weights (.pt).\n.ckpt: continues training with saved optimizer state. .pt: fresh training from saved weights.")
+        self.resume_edit.setToolTip(
+            "Resume from a checkpoint (.ckpt) or load model weights (.pt).\n"
+            ".ckpt: continues training with saved optimizer state. .pt: fresh\n"
+            "training from saved weights.")
         self.resume_button.setToolTip("Browse for a checkpoint or model file.")
         resume_layout = QHBoxLayout()
         resume_layout.addWidget(self.resume_edit)

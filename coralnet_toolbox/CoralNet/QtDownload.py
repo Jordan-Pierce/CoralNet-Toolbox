@@ -379,7 +379,10 @@ class DownloadDialog(QDialog):
         self.fetch_break_time_input = QSpinBox()
         self.fetch_break_time_input.setMinimum(3)
         self.fetch_break_time_input.setValue(5)
-        self.fetch_break_time_input.setToolTip("Recovery pause after a failed page fetch during the fallback browser scan, in seconds.\nUnused when the faster HTTP scan succeeds.")
+        self.fetch_break_time_input.setToolTip(
+            "Recovery pause after a failed page fetch during the fallback browser\n"
+            "scan, in seconds.\n"
+            "Unused when the faster HTTP scan succeeds.")
         form_layout.addRow("Image Fetch Break Time (sec):", self.fetch_break_time_input)
 
         # Set the form layout to the group box

@@ -359,8 +359,8 @@ def set_area_mode_availability(combo, m2_per_px) -> None:
 
     item.setEnabled(bool(m2_per_px))
     item.setToolTip("" if m2_per_px else
-                    "This image has no scale, so a real-world area cannot be measured. "
-                    "Set one with the Scale tool, or open a georeferenced raster.")
+                    "This image has no scale, so a real-world area cannot be measured. Set\n"
+                    "one with the Scale tool, or open a georeferenced raster.")
 
 
 # How long the area reading lingers in the status bar after the last change.
@@ -684,9 +684,9 @@ class ThresholdsWidget(QGroupBox):
             layout.addRow("Max Detections:", self.max_detections_spinbox)
             apply_row_tooltip(
                 self.max_detections_spinbox,
-                "Maximum number of detections kept after Ultralytics non-max suppression. Lower "
-                "values reduce clutter and processing time; higher values allow more candidates to "
-                "survive into annotation creation.")
+                "Maximum number of detections kept after Ultralytics non-max\n"
+                "suppression. Lower values reduce clutter and processing time; higher\n"
+                "values allow more candidates to survive into annotation creation.")
 
         if hasattr(main_window, 'boundaryToleranceChanged'):
             main_window.boundaryToleranceChanged.connect(self._on_boundary_tolerance_changed)
@@ -703,8 +703,9 @@ class ThresholdsWidget(QGroupBox):
             layout.addRow("Boundary Detections", self.boundary_tolerance_combo)
             apply_row_tooltip(
                 self.boundary_tolerance_combo,
-                "Choose whether detections that touch a work-area edge should be preserved. Keep retains "
-                "cut-off objects, while Ignore removes them to reduce seam duplicates across tiles.")
+                "Choose whether detections that touch a work-area edge should be\n"
+                "preserved. Keep retains cut-off objects, while Ignore removes them to\n"
+                "reduce seam duplicates across tiles.")
         
         # Uncertainty threshold controls
         if show_uncertainty:
@@ -720,9 +721,9 @@ class ThresholdsWidget(QGroupBox):
             layout.addRow("", self.uncertainty_threshold_label)
             apply_row_tooltip(
                 self.uncertainty_threshold_slider,
-                "Minimum confidence required before a prediction is accepted as a normal annotation. "
-                "Predictions below this value are treated as Review and can be surfaced for manual "
-                "inspection.")
+                "Minimum confidence required before a prediction is accepted as a normal\n"
+                "annotation. Predictions below this value are treated as Review and can\n"
+                "be surfaced for manual inspection.")
             self.uncertainty_threshold_label.setToolTip(
                 "Current uncertainty threshold value, shown as a 0.00 to 1.00 confidence cutoff.")
         
@@ -740,8 +741,9 @@ class ThresholdsWidget(QGroupBox):
             layout.addRow("", self.iou_threshold_label)
             apply_row_tooltip(
                 self.iou_threshold_slider,
-                "Intersection-over-Union threshold used by non-max suppression. Higher values keep "
-                "more overlapping detections; lower values remove duplicates more aggressively.")
+                "Intersection-over-Union threshold used by non-max suppression. Higher\n"
+                "values keep more overlapping detections; lower values remove duplicates\n"
+                "more aggressively.")
             self.iou_threshold_label.setToolTip(
                 "Current IoU threshold value used for non-max suppression.")
         
@@ -786,29 +788,34 @@ class ThresholdsWidget(QGroupBox):
             layout.addRow("", self.area_threshold_label)
             apply_row_tooltip(
                 self.area_mode_combo,
-                "Image %: the bounds are a share of each image's area, so the same setting picks out "
-                "a different physical size on every raster.\n\n"
-                "Real-world: the bounds are an absolute area, so one setting means the same size "
-                "across a whole dataset. Requires the raster to carry a scale - on an unscaled image "
-                "the area filter is skipped rather than applied wrongly.")
+                "Image %: the bounds are a share of each image's area, so the same\n"
+                "setting picks out a different physical size on every raster.\n"
+                "\n"
+                "Real-world: the bounds are an absolute area, so one setting means the\n"
+                "same size across a whole dataset. Requires the raster to carry a scale -\n"
+                "on an unscaled image the area filter is skipped rather than applied\n"
+                "wrongly.")
             apply_row_tooltip(
                 self.area_threshold_min_slider,
-                "Lower bound of the annotation area filter, as a fraction of the whole image area. "
-                "Objects smaller than this are removed after confidence and IoU filtering.\n\n"
-                "The slider is logarithmic: each tick is one decade, spanning 0.0001% up to 100% of "
-                "the image. A linear slider could not reach the sizes real objects occupy in a large "
-                "orthomosaic.")
+                "Lower bound of the annotation area filter, as a fraction of the whole\n"
+                "image area. Objects smaller than this are removed after confidence and\n"
+                "IoU filtering.\n"
+                "\n"
+                "The slider is logarithmic: each tick is one decade, spanning 0.0001% up\n"
+                "to 100% of the image. A linear slider could not reach the sizes real\n"
+                "objects occupy in a large orthomosaic.")
             apply_row_tooltip(
                 self.area_threshold_max_slider,
-                "Upper bound of the annotation area filter, as a fraction of the whole image area. "
-                "Objects larger than this are removed after confidence and IoU filtering.\n\n"
-                "The slider is logarithmic: each tick is one decade, spanning 0.0001% up to 100% of "
-                "the image.")
+                "Upper bound of the annotation area filter, as a fraction of the whole\n"
+                "image area. Objects larger than this are removed after confidence and\n"
+                "IoU filtering.\n"
+                "\n"
+                "The slider is logarithmic: each tick is one decade, spanning 0.0001% up\n"
+                "to 100% of the image.")
             self.area_threshold_label.setToolTip(
                 "Current area filter range, as a percentage of the image area.\n"
-                "When an image is open "
-                "the equivalent bounds are also shown - in real-world units if that raster is scaled, "
-                "otherwise in pixels.")
+                "When an image is open the equivalent bounds are also shown - in\n"
+                "real-world units if that raster is scaled, otherwise in pixels.")
             self._refresh_area_mode_availability()
             try:
                 main_window.image_window.imageLoaded.connect(self._on_image_loaded)
