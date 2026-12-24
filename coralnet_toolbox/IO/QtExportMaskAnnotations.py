@@ -15,6 +15,7 @@ from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QGr
                              QAbstractItemView, QSpinBox, QRadioButton, QColorDialog,
                              QScrollArea, QSizePolicy, QStyleOptionGraphicsItem)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Annotations.QtAnnotation import FloatingTagItem
 from coralnet_toolbox.Annotations.QtPatchAnnotation import PatchAnnotation
 from coralnet_toolbox.Annotations.QtPolygonAnnotation import PolygonAnnotation
@@ -425,7 +426,7 @@ class ExportMaskAnnotations(QDialog):
         """Set up the buttons layout."""
         button_layout = QHBoxLayout()
         button_layout.addStretch(1)
-        self.export_button = QPushButton("Export")
+        self.export_button = mark_primary(QPushButton("Export"))
         self.export_button.clicked.connect(self.run_export_process)
         self.export_button.setToolTip("Export annotations as masks to the specified output directory.\nCreates a new folder with the mask files in your selected format.")
         self.cancel_button = QPushButton("Cancel")

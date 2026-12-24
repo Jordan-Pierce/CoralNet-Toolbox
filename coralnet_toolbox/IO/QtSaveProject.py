@@ -8,6 +8,7 @@ from PyQt5.QtWidgets import (QDialog, QFileDialog, QVBoxLayout, QPushButton, QLa
                              QMessageBox, QGroupBox, QFormLayout, QHBoxLayout, QLineEdit,
                              QApplication)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Annotations.QtPatchAnnotation import PatchAnnotation
 from coralnet_toolbox.Annotations.QtPolygonAnnotation import PolygonAnnotation
 from coralnet_toolbox.Annotations.QtRectangleAnnotation import RectangleAnnotation
@@ -107,12 +108,13 @@ class SaveProject(QDialog):
         """Setup the layout for the save and cancel buttons."""
         layout = self.layout()
         button_layout = QHBoxLayout()
-        self.save_button = QPushButton("Save")
+        self.save_button = mark_primary(QPushButton("Save"))
         self.save_button.clicked.connect(self.save_project)
         self.save_button.setToolTip("Save the project with all annotations to the specified file.\nWill overwrite existing files at this location.")
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.clicked.connect(self.reject)
         self.cancel_button.setToolTip("Close this dialog without saving.")
+        button_layout.addStretch()
         button_layout.addWidget(self.save_button)
         button_layout.addWidget(self.cancel_button)
         layout.addLayout(button_layout)

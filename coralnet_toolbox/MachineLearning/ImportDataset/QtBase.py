@@ -18,6 +18,7 @@ from PyQt5.QtWidgets import (QFileDialog, QApplication, QMessageBox, QVBoxLayout
                              QGridLayout, QScrollArea, QFrame, QCheckBox, QRadioButton,
                              QSpinBox, QHBoxLayout, QWidget, QSizePolicy)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Annotations.QtPolygonAnnotation import PolygonAnnotation
 from coralnet_toolbox.Annotations.QtRectangleAnnotation import RectangleAnnotation
 from coralnet_toolbox.Annotations.QtMaskAnnotation import build_mask_annotation
@@ -1123,7 +1124,7 @@ class Base(QDialog):
     def setup_buttons_layout(self, parent_layout):
         """Set up the OK/Cancel button box beneath both columns."""
         self.button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        ok_button = self.button_box.button(QDialogButtonBox.Ok)
+        ok_button = mark_primary(self.button_box.button(QDialogButtonBox.Ok))
         cancel_button = self.button_box.button(QDialogButtonBox.Cancel)
         ok_button.setToolTip("Import the dataset with the configured settings.")
         cancel_button.setToolTip("Close this dialog without importing.")

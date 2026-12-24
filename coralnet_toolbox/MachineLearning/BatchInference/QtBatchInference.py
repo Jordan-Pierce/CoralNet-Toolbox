@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import (QApplication, QMessageBox, QVBoxLayout,
                              QFormLayout, QComboBox, QHBoxLayout, QSpinBox,
                              QDoubleSpinBox, QPushButton, QTabWidget, QWidget)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Icons import get_icon, get_window_icon
 from coralnet_toolbox.Common import ThresholdsWidget
 from coralnet_toolbox.QtProgressBar import ProgressBar
@@ -1191,6 +1192,7 @@ class BatchInferenceDialog(QDialog):
         
         # Buttons on the right
         self.button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        mark_primary(self.button_box.button(QDialogButtonBox.Ok))
         self.button_box.accepted.connect(self.apply)
         self.button_box.rejected.connect(self.reject)
         button_layout.addWidget(self.button_box)
@@ -1492,20 +1494,10 @@ class BatchInferenceDialog(QDialog):
         :param enable_iou: Whether to enable IoU threshold
         :param enable_area: Whether to enable area threshold
         """
-        # Helper function to get all QLabel widgets from the form layout
         def get_form_labels_for_widget(widget):
-            """Find and return all QLabel widgets associated with a control in the form layout."""
-            layout = self.thresholds_widget.layout()
-            labels = []
-            if layout and isinstance(layout, QFormLayout):
-                for row in range(layout.rowCount()):
-                    label_item = layout.itemAt(row, QFormLayout.LabelRole)
-                    widget_item = layout.itemAt(row, QFormLayout.FieldRole)
-                    
-                    if widget_item and widget_item.widget() == widget:
-                        if label_item and label_item.widget():
-                            labels.append(label_item.widget())
-            return labels
+            """The label in front of a threshold control, as a list."""
+            label = self.thresholds_widget.row_label(widget)
+            return [label] if label is not None else []
         
         # Enable/disable max detections
         if hasattr(self.thresholds_widget, 'max_detections_spinbox'):
@@ -1546,9 +1538,8 @@ class BatchInferenceDialog(QDialog):
             max_slider = self.thresholds_widget.area_threshold_max_slider
             min_slider.setEnabled(enable_area)
             max_slider.setEnabled(enable_area)
-            value_label = getattr(self.thresholds_widget, 'area_threshold_label', None)
-            if value_label:
-                value_label.setEnabled(enable_area)
+            self.thresholds_widget.area_threshold_min_label.setEnabled(enable_area)
+            self.thresholds_widget.area_threshold_max_label.setEnabled(enable_area)
             # Find and disable associated title labels
             min_labels = get_form_labels_for_widget(min_slider)
             max_labels = get_form_labels_for_widget(max_slider)

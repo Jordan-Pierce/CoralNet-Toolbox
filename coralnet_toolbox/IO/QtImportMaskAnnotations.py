@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGroupBox, QForm
                              QApplication, QMessageBox, QLabel, QTableWidgetItem,
                              QWidget, QTableWidget, QHeaderView, QAbstractItemView)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Annotations.QtMaskAnnotation import MaskAnnotation
 from coralnet_toolbox.Annotations.QtMaskAnnotation import build_mask_annotation, unique_mask_values
 
@@ -231,7 +232,7 @@ class ImportMaskAnnotations(QDialog):
         button_layout = QHBoxLayout()
         button_layout.addStretch(1)
 
-        self.import_button = QPushButton("Import")
+        self.import_button = mark_primary(QPushButton("Import"))
         self.import_button.clicked.connect(self.run_import_process)
         self.import_button.setToolTip("Import the mask annotations using the specified value-to-label mappings.")
 

@@ -59,7 +59,9 @@ class FieldConfirmDialog(QDialog):
 
         self.layout.addStretch()
 
+        # Confirm gets no accent colour: it can be destructive, and Cancel is the default
         button_layout = QHBoxLayout()
+        button_layout.addStretch()
         self.confirm_button = QPushButton(confirm_text)
         self.confirm_button.clicked.connect(self.accept)
         button_layout.addWidget(self.confirm_button)

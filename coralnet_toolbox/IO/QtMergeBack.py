@@ -7,6 +7,7 @@ from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QGroupBox, QLabel,
                              QMessageBox, QVBoxLayout)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Annotations.QtMultiPolygonAnnotation import MultiPolygonAnnotation
 from coralnet_toolbox.Annotations.QtPatchAnnotation import PatchAnnotation
 from coralnet_toolbox.Annotations.QtPolygonAnnotation import PolygonAnnotation
@@ -247,7 +248,7 @@ class MergeBack(QDialog):
         self.after_merging_combo = self._add_question(layout, "After Merging", AFTER_MERGING_CHOICES)
 
         buttons = QDialogButtonBox()
-        buttons.addButton("Merge", QDialogButtonBox.AcceptRole)
+        mark_primary(buttons.addButton("Merge", QDialogButtonBox.AcceptRole))
         buttons.addButton(QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.merge)
         buttons.rejected.connect(self.reject)

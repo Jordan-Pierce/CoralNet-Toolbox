@@ -9,6 +9,7 @@ from PyQt5.QtWidgets import (QApplication, QMessageBox, QVBoxLayout, QLabel, QDi
                              QDoubleSpinBox, QComboBox, QPushButton, QFileDialog, QSpinBox,
                              QHBoxLayout)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Common.QtTileSizeInput import TileSizeInput
 from coralnet_toolbox.Common.QtOverlapInput import OverlapInput
 from coralnet_toolbox.Common.QtMarginInput import MarginInput
@@ -90,6 +91,7 @@ class Base(QDialog):
 
         # Add buttons
         button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        mark_primary(button_box.button(QDialogButtonBox.Ok))
         button_box.accepted.connect(self.apply)
         button_box.rejected.connect(self.reject)
         main_layout.addWidget(button_box)

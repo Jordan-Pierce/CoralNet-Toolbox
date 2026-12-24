@@ -7,6 +7,7 @@ from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGroupBox, QForm
                              QLineEdit, QPushButton, QFileDialog, QApplication, QMessageBox,
                              QLabel, QWidget, QListWidget, QListWidgetItem, QTabWidget)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Annotations.QtMultiPolygonAnnotation import MultiPolygonAnnotation
 
 from coralnet_toolbox.MetaData.QtMetrics import ALL_METRICS
@@ -176,12 +177,13 @@ class ExportMetadataTable(QDialog):
         """Setup export and cancel buttons."""
         button_layout = QHBoxLayout()
 
-        self.export_button = QPushButton("Export")
+        self.export_button = mark_primary(QPushButton("Export"))
         self.export_button.clicked.connect(self.export_metadata_table)
 
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.clicked.connect(self.reject)
 
+        button_layout.addStretch()
         button_layout.addWidget(self.export_button)
         button_layout.addWidget(self.cancel_button)
 

@@ -4,6 +4,7 @@ from PyQt5.QtWidgets import (QMessageBox, QVBoxLayout, QLabel, QDialog, QDialogB
                              QGroupBox, QPushButton, QHBoxLayout, QComboBox, QFormLayout,
                              QTableWidget, QTableWidgetItem, QApplication)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.WorkArea.QtWorkArea import WorkArea
 from coralnet_toolbox.WorkArea.tile_grid import (compute_tile_grid, EDGE_SKIP, EDGE_SHIFT,
                                                  EDGE_SHRINK)
@@ -234,7 +235,7 @@ class WorkAreaManager(QDialog):
         
         # Create a button box with custom buttons
         button_box = QDialogButtonBox()
-        apply_button = QPushButton("Apply")
+        apply_button = mark_primary(QPushButton("Apply"))
         apply_button.setToolTip("Create tiles with the current settings for all highlighted images.")
         cancel_button = QPushButton("Cancel")
         cancel_button.setToolTip("Close the work area manager without creating tiles.")
@@ -273,6 +274,7 @@ class WorkAreaManager(QDialog):
         table_widget.resizeColumnsToContents()
         layout.addWidget(table_widget)
         button_box = QDialogButtonBox(QDialogButtonBox.Ok)
+        mark_primary(button_box.button(QDialogButtonBox.Ok))
         button_box.accepted.connect(dialog.accept)
         layout.addWidget(button_box)
         dialog.exec_()

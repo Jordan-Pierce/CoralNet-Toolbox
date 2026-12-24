@@ -4,6 +4,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (QVBoxLayout, QLabel, QGroupBox, QHBoxLayout, QApplication, QAbstractItemView,
                              QMessageBox, QDialog, QListWidget, QPushButton, QFileDialog)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Icons import get_window_icon
 
 
@@ -140,7 +141,7 @@ class UpdateImagePaths(QDialog):
         self.remove_button.setToolTip("Drop the selected images and their annotations from the project.\n"
                                       "Takes effect when the project is saved.")
 
-        self.continue_button = QPushButton("Continue")
+        self.continue_button = mark_primary(QPushButton("Continue"))
         self.continue_button.clicked.connect(self.accept)
 
         button_layout.addWidget(self.search_button)

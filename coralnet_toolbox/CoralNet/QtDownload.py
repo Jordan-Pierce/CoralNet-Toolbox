@@ -29,6 +29,7 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.support import expected_conditions as EC
 from webdriver_manager.chrome import ChromeDriverManager
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.QtProgressBar import ProgressBar
 from coralnet_toolbox.IO.QtImportImages import SUPPORTED_IMAGE_EXTENSIONS
 
@@ -414,12 +415,13 @@ class DownloadDialog(QDialog):
 
         button_layout.addWidget(self.debug_button)
 
-        self.download_button = QPushButton("Download")
+        self.download_button = mark_primary(QPushButton("Download"))
         self.download_button.clicked.connect(self.start_download)
 
         self.exit_button = QPushButton("Exit")
         self.exit_button.clicked.connect(self.reject)
 
+        button_layout.addStretch()
         button_layout.addWidget(self.download_button)
         button_layout.addWidget(self.exit_button)
 

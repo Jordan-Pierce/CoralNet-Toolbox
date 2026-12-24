@@ -323,8 +323,8 @@ OOM_MARKERS = ('out of memory', 'cuda oom', 'cublas_status_alloc_failed',
 
 TABLE_HEADERS = ["Include", "Label", "Verified", "Train", "Val", "Images", "Awaiting"]
 
-EMPTY_SPLIT_COLOR = QColor(255, 220, 220)
-FILLED_SPLIT_COLOR = QColor(220, 255, 220)
+EMPTY_SPLIT_COLOR = app_theme.CELL_BAD_COLOR
+FILLED_SPLIT_COLOR = app_theme.CELL_GOOD_COLOR
 
 # Status colours for the Next Step headline. Local rather than added to the
 # theme: the rest of the application has no success/warning vocabulary, and
@@ -1913,7 +1913,7 @@ class Base(QDialog):
         self.stop_button.setEnabled(False)
         self.buttons.addButton(self.stop_button, QDialogButtonBox.ActionRole)
 
-        self.train_button = QPushButton("Train Round")
+        self.train_button = app_theme.mark_primary(QPushButton("Train Round"))
         self.train_button.setToolTip("Train on the verified annotations, then predict if enabled.")
         self.train_button.clicked.connect(self.start_round)
         self.train_button.setEnabled(False)
@@ -3040,8 +3040,7 @@ class Base(QDialog):
                 if item is None:
                     continue
                 empty = included and ratios[split] > 0 and item.text() == "0"
-                item.setBackground(QBrush(EMPTY_SPLIT_COLOR if empty else FILLED_SPLIT_COLOR))
-                item.setForeground(QBrush(QColor(0, 0, 0)))
+                app_theme.tint_item(item, EMPTY_SPLIT_COLOR if empty else FILLED_SPLIT_COLOR)
 
     def on_label_toggled(self, *_args):
         """Re-read the project when the included labels change."""

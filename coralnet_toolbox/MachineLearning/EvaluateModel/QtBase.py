@@ -19,6 +19,7 @@ from PyQt5.QtWidgets import (QFileDialog, QMessageBox, QVBoxLayout,
                              QSpinBox, QFormLayout, QComboBox, QGroupBox, 
                              QDoubleSpinBox)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.MachineLearning.Callbacks import EvaluationSignalEmitter
 from coralnet_toolbox.MachineLearning.ConfusionMatrix import ConfusionMatrixMetrics
 from coralnet_toolbox.MachineLearning.RunLog import capture_run_log
@@ -323,7 +324,7 @@ class Base(QDialog):
         button_layout = QHBoxLayout()
         button_layout.addStretch()
 
-        self.buttons = QPushButton("OK")
+        self.buttons = mark_primary(QPushButton("OK"))
         self.buttons.clicked.connect(self.accept)
         self.buttons.setToolTip("Start model evaluation with the configured parameters.\nEvaluation will run in the background.")
         button_layout.addWidget(self.buttons)

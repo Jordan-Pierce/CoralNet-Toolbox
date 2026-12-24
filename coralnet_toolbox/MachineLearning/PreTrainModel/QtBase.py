@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QPushButton,
                              QFormLayout, QComboBox, QSpinBox, QDoubleSpinBox, 
                              QLineEdit, QWidget, QScrollArea, QFrame, QMessageBox, QTabWidget, QSizePolicy)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.MachineLearning.RunLog import capture_run_log
 
 from coralnet_toolbox.Icons import get_icon, get_window_icon
@@ -523,7 +524,7 @@ class Base(QDialog):
 
     def setup_buttons_layout(self):
         buttons_layout = QHBoxLayout()
-        self.ok_button = QPushButton("Start Pre-training")
+        self.ok_button = mark_primary(QPushButton("Start Pre-training"))
         self.ok_button.clicked.connect(self.accept)
         self.ok_button.setToolTip("Start self-supervised pre-training with the configured parameters.\nTraining will run in the background.")
 
@@ -532,8 +533,8 @@ class Base(QDialog):
         self.cancel_button.setToolTip("Close this dialog without starting pre-training.")
 
         buttons_layout.addStretch()
-        buttons_layout.addWidget(self.cancel_button)
         buttons_layout.addWidget(self.ok_button)
+        buttons_layout.addWidget(self.cancel_button)
         self.layout.addLayout(buttons_layout)
 
     # --- Data Folder Logic ---

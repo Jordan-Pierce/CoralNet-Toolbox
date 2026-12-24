@@ -8,6 +8,7 @@ from PyQt5.QtWidgets import (
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Morphological.overlap_ops import MERGE, REMOVE, SUBTRACT, OverlapSpec
 
 from coralnet_toolbox.QtProgressBar import ProgressBar
@@ -213,7 +214,7 @@ class OverlapOperationsTab(QWidget):
         self.preview_button.clicked.connect(self.preview)
         button_layout.addWidget(self.preview_button)
 
-        self.apply_button = QPushButton("Apply")
+        self.apply_button = mark_primary(QPushButton("Apply"))
         self.apply_button.setToolTip("Make the changes on the highlighted images. Undo with Ctrl+Z.")
         self.apply_button.clicked.connect(self.apply)
         button_layout.addWidget(self.apply_button)

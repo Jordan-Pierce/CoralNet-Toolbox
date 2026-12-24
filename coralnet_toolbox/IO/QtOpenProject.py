@@ -8,6 +8,7 @@ from PyQt5.QtWidgets import (QDialog, QFileDialog, QVBoxLayout, QPushButton,
                              QMessageBox, QApplication, QGroupBox, QHBoxLayout, 
                              QFormLayout, QLineEdit)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.QtLabelWindow import Label
 
 from coralnet_toolbox.Annotations.QtPatchAnnotation import PatchAnnotation
@@ -95,9 +96,10 @@ class OpenProject(QDialog):
         button_layout = QHBoxLayout()
 
         # Add open button
-        self.open_button = QPushButton("Open")
+        self.open_button = mark_primary(QPushButton("Open"))
         self.open_button.clicked.connect(self.load_selected_project)
         self.open_button.setToolTip("Load the selected project file into the application.")
+        button_layout.addStretch()
         button_layout.addWidget(self.open_button)
 
         # Add cancel button

@@ -5,6 +5,7 @@ from PyQt5.QtWidgets import (QDialog, QWidget, QVBoxLayout, QFormLayout,
                              QDialogButtonBox, QMessageBox, QGraphicsLineItem,
                              QGroupBox, QPushButton)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Tools.QtTool import Tool, fine_dash_pen
 from coralnet_toolbox.Icons import get_icon, get_window_icon
 
@@ -39,10 +40,9 @@ class ScaleToolDialog(QDialog):
         self.main_layout.addWidget(self.scale_tab)
 
         # --- Dialog Buttons ---
-        self.button_box = QDialogButtonBox(QDialogButtonBox.Apply | QDialogButtonBox.Close)
-        
-        self.apply_button = self.button_box.button(QDialogButtonBox.Apply)
-        self.apply_button.setText("Apply")
+        # Apply is an ActionRole button because Windows puts a standard Apply after Close
+        self.button_box = QDialogButtonBox(QDialogButtonBox.Close)
+        self.apply_button = mark_primary(self.button_box.addButton("Apply", QDialogButtonBox.ActionRole))
         self.apply_button.setToolTip("Apply pixel calibration to highlighted images")
         
         self.main_layout.addWidget(self.button_box)
@@ -214,8 +214,7 @@ class ScaleTool(Tool):
         self.dialog = ScaleToolDialog(self, self.annotation_window)
         
         # --- Button Connections ---
-        apply_btn = self.dialog.button_box.button(QDialogButtonBox.Apply)
-        apply_btn.clicked.connect(self.apply_scale)
+        self.dialog.apply_button.clicked.connect(self.apply_scale)
         
         close_btn = self.dialog.button_box.button(QDialogButtonBox.Close)
         close_btn.clicked.connect(self.deactivate)

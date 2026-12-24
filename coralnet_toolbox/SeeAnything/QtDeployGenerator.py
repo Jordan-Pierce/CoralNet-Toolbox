@@ -17,6 +17,7 @@ from PyQt5.QtWidgets import (QMessageBox, QVBoxLayout, QApplication, QFileDialog
                              QFormLayout, QComboBox, QSpinBox, QPushButton, QTabWidget, QWidget,
                              QHBoxLayout)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Annotations.QtRectangleAnnotation import RectangleAnnotation
 from coralnet_toolbox.Annotations.QtPolygonAnnotation import PolygonAnnotation
 
@@ -657,7 +658,7 @@ class DeployGeneratorDialog(QDialog):
         self.button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.button_box.accepted.connect(self.accept)
         self.button_box.rejected.connect(self.reject)
-        self.ok_button = self.button_box.button(QDialogButtonBox.Ok)
+        self.ok_button = mark_primary(self.button_box.button(QDialogButtonBox.Ok))
         row.addWidget(self.button_box)
 
         self.layout.addLayout(row)

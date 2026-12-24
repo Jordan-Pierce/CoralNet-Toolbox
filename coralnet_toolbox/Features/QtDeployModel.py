@@ -22,6 +22,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
 )
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.QtProgressBar import ProgressBar
 from coralnet_toolbox.Icons import get_window_icon
 
@@ -203,7 +204,8 @@ class FeaturesDeployModelDialog(QDialog):
 
         # Buttons
         button_layout = QHBoxLayout()
-        self.load_button = QPushButton("Load Model")
+        button_layout.addStretch()
+        self.load_button = mark_primary(QPushButton("Load Model"))
         self.load_button.clicked.connect(self.load_model)
         self.load_button.setToolTip("Load the selected feature extraction model into VRAM.")
         button_layout.addWidget(self.load_button)
@@ -213,8 +215,6 @@ class FeaturesDeployModelDialog(QDialog):
         self.deactivate_button.setEnabled(False)
         self.deactivate_button.setToolTip("Unload the current model and free GPU memory.")
         button_layout.addWidget(self.deactivate_button)
-
-        button_layout.addStretch()
 
         self.close_button = QPushButton("Close")
         self.close_button.clicked.connect(self.accept)

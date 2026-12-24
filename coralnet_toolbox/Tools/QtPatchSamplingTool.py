@@ -7,6 +7,7 @@ from PyQt5.QtWidgets import (QApplication, QVBoxLayout, QDialog, QHBoxLayout,
                              QPushButton, QComboBox, QSpinBox, QMessageBox, QLabel,
                              QFormLayout, QGroupBox, QGraphicsRectItem)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Tools.QtTool import Tool
 
 from coralnet_toolbox.Annotations.QtPatchAnnotation import PatchAnnotation
@@ -242,6 +243,8 @@ class PatchSamplingDialog(QDialog):
         """Set up the bottom button controls."""
         button_layout = QHBoxLayout()
 
+        button_layout.addStretch()
+
         # Preview Button
         self.preview_button = QPushButton("Preview")
         self.preview_button.clicked.connect(self.preview_annotations)
@@ -249,7 +252,7 @@ class PatchSamplingDialog(QDialog):
         button_layout.addWidget(self.preview_button)
 
         # Accept Button
-        self.accept_button = QPushButton("Accept")
+        self.accept_button = mark_primary(QPushButton("Accept"))
         self.accept_button.clicked.connect(self.accept_annotations)
         self.accept_button.setToolTip("Create and apply all sampled annotations.")
         button_layout.addWidget(self.accept_button)

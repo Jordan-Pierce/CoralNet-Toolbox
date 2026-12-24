@@ -10,6 +10,7 @@ from PyQt5.QtWidgets import (QFileDialog, QApplication, QMessageBox, QWidget, QV
                              QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
                              QSizePolicy)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.MachineLearning.MergeDatasets.merge_dataset_utils import (
     MAX_SEMANTIC_CLASSES,
     OUTPUT_SPLITS,
@@ -435,6 +436,7 @@ class Base(QDialog):
         """Setup the buttons layout."""
         # OK and Cancel Buttons
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self)
+        mark_primary(self.buttons.button(QDialogButtonBox.Ok))
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         self.layout.addWidget(self.buttons)

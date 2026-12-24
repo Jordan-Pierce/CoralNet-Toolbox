@@ -7,6 +7,7 @@ from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGroupBox, QForm
                              QLineEdit, QPushButton, QFileDialog, QApplication,
                              QMessageBox, QLabel, QButtonGroup, QRadioButton, QComboBox)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Icons import get_window_icon
 from coralnet_toolbox.paths import app_home
 from coralnet_toolbox.utilities import STATUS_SUMMARY_MS, show_status
@@ -291,7 +292,7 @@ class CaptureView(QDialog):
         """Set up the buttons layout."""
         button_layout = QHBoxLayout()
         button_layout.addStretch(1)
-        self.capture_button = QPushButton("Capture")
+        self.capture_button = mark_primary(QPushButton("Capture"))
         self.capture_button.clicked.connect(self.run_capture_process)
         self.capture_button.setToolTip("Capture the selected view to the selected destination.")
         self.cancel_button = QPushButton("Cancel")

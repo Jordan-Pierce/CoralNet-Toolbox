@@ -2,6 +2,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QLabel, QPushButton, QLineEdit, QMessageBox,
                              QApplication, QDialogButtonBox, QListWidget, QListWidgetItem)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.QtProgressBar import ProgressBar
 
 from coralnet_toolbox.SeeAnything.PromptAlignment import (checkpoint_stem,
@@ -163,6 +164,7 @@ class TextPromptDialog(QDialog):
         layout.addWidget(self.info_label)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        mark_primary(buttons.button(QDialogButtonBox.Ok))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)

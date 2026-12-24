@@ -8,6 +8,8 @@ from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
                              QLineEdit, QPushButton, QMessageBox, QGroupBox,
                              QFormLayout, QApplication)
 
+from coralnet_toolbox.theme import mark_primary
+
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Constants
@@ -154,7 +156,7 @@ class AuthenticateDialog(QDialog):
         """Set up the login, logout and exit buttons section of the UI."""
         button_layout = QHBoxLayout()
 
-        self.login_button = QPushButton("Login")
+        self.login_button = mark_primary(QPushButton("Login"))
         self.login_button.clicked.connect(self.login)
         self.login_button.setToolTip("Authenticate with CoralNet using your username and password.\nRequired to access CoralNet sources and labelsets.")
 
@@ -167,6 +169,7 @@ class AuthenticateDialog(QDialog):
         self.exit_button.clicked.connect(self.reject)
         self.exit_button.setToolTip("Close this dialog.")
 
+        button_layout.addStretch()
         button_layout.addWidget(self.login_button)
         button_layout.addWidget(self.logout_button)
         button_layout.addWidget(self.exit_button)

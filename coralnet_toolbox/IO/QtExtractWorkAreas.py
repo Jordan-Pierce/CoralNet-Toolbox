@@ -15,6 +15,7 @@ from PyQt5.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog
                              QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
                              QTableWidgetItem, QVBoxLayout)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Annotations.QtMaskAnnotation import MaskAnnotation
 from coralnet_toolbox.Annotations.QtMultiPolygonAnnotation import MultiPolygonAnnotation
 from coralnet_toolbox.Annotations.QtPatchAnnotation import PatchAnnotation
@@ -410,7 +411,7 @@ class ExtractWorkAreas(QDialog):
             "Parent Image and cannot be merged back.")
         self.extract_button.clicked.connect(lambda: self.extract(import_after=False))
 
-        self.extract_import_button = QPushButton("Save and Import")
+        self.extract_import_button = mark_primary(QPushButton("Save and Import"))
         self.extract_import_button.setToolTip(
             "Writes the Work Area Images and adds them to this project, linked to the\n"
             "Parent Image so they can be merged back.")
@@ -419,6 +420,7 @@ class ExtractWorkAreas(QDialog):
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.clicked.connect(self.reject)
 
+        buttons_layout.addStretch()
         for button in (self.extract_button, self.extract_import_button, self.cancel_button):
             buttons_layout.addWidget(button)
 

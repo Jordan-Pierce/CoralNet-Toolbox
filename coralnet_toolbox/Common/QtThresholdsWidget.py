@@ -7,9 +7,10 @@ import random
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor, QPainter, QPen
-from PyQt5.QtWidgets import (QApplication, QComboBox, QGroupBox, QFormLayout, QLabel,
+from PyQt5.QtWidgets import (QApplication, QComboBox, QGroupBox, QFormLayout, QHBoxLayout, QLabel,
                              QSizePolicy, QSlider, QSpinBox, QStyle, QStyleOptionSlider)
 
+from coralnet_toolbox.theme import scale_int
 from coralnet_toolbox.utilities import convert_scale_units
 from coralnet_toolbox.utilities import format_measurement
 from coralnet_toolbox.utilities import is_length_unit
@@ -266,6 +267,15 @@ def format_area_range(min_value: float, max_value: float,
     return f"{format_area_fraction(min_value)} - {format_area_fraction(max_value)}"
 
 
+def format_area_bounds(min_value: float, max_value: float,
+                       mode: str = AREA_MODE_FRACTION, unit: str = 'm') -> tuple:
+    """The two ends of :func:`format_area_range` apart, each with its own unit."""
+    low, high = format_area_range(min_value, max_value, mode, unit).split(" - ")
+    if mode == AREA_MODE_METRIC:
+        low = f"{low} {high.rsplit(' ', 1)[1]}"
+    return low, high
+
+
 def format_area_equivalent(min_value: float, max_value: float,
                            image_area: float = None, m2_per_px: float = None,
                            mode: str = AREA_MODE_FRACTION, unit: str = 'm') -> str:
@@ -297,10 +307,10 @@ def format_area_equivalent(min_value: float, max_value: float,
 def format_area_label(min_value: float, max_value: float,
                       image_area: float = None, m2_per_px: float = None,
                       mode: str = AREA_MODE_FRACTION, unit: str = 'm') -> str:
-    """Compact form for the threshold panel.
+    """Compact form for the toolbar.
 
     The equivalents live in the status bar instead - spelled out in the panel
-    they set the width of the whole dialog. Only the inactive warning is kept,
+    they set the width of the whole toolbar. Only the inactive warning is kept,
     abbreviated, because a filter that is silently doing nothing has to say so
     where the controls are.
     """
@@ -665,10 +675,26 @@ class ThresholdsWidget(QGroupBox):
             """
             field_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
+        # Row label of each slider: its form field is a layout holding the slider
+        # and its value, so QFormLayout.labelForField does not find it.
+        self._slider_labels = {}
+
+        def add_slider_row(text, slider, value_label):
+            """Add a slider with its current value to the right of it."""
+            value_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            # One width for every value, so the sliders end at the same place
+            value_label.setMinimumWidth(scale_int(56))
+            row = QHBoxLayout()
+            row.addWidget(slider, 1)
+            row.addWidget(value_label)
+            label = QLabel(text)
+            layout.addRow(label, row)
+            self._slider_labels[slider] = label
+
         def apply_row_tooltip(field_widget, tooltip_text):
             field_widget.setToolTip(tooltip_text)
             field_widget.setStatusTip(tooltip_text)
-            label_widget = layout.labelForField(field_widget)
+            label_widget = self._slider_labels.get(field_widget) or layout.labelForField(field_widget)
             if label_widget is not None:
                 label_widget.setToolTip(tooltip_text)
                 label_widget.setStatusTip(tooltip_text)
@@ -700,7 +726,7 @@ class ThresholdsWidget(QGroupBox):
             self.boundary_tolerance_combo.setCurrentIndex(0 if self.boundary_tolerance else 1)
             stretch_field(self.boundary_tolerance_combo)
             self.boundary_tolerance_combo.currentIndexChanged.connect(self._update_boundary_tolerance)
-            layout.addRow("Boundary Detections", self.boundary_tolerance_combo)
+            layout.addRow("Boundary Detections:", self.boundary_tolerance_combo)
             apply_row_tooltip(
                 self.boundary_tolerance_combo,
                 "Choose whether detections that touch a work-area edge should be\n"
@@ -717,8 +743,8 @@ class ThresholdsWidget(QGroupBox):
             self.uncertainty_threshold_slider.valueChanged.connect(self._update_uncertainty_label)
             main_window.uncertaintyChanged.connect(self._on_uncertainty_changed)
             self.uncertainty_threshold_label = QLabel(f"{self.uncertainty_thresh:.2f}")
-            layout.addRow("Uncertainty Threshold", self.uncertainty_threshold_slider)
-            layout.addRow("", self.uncertainty_threshold_label)
+            add_slider_row("Uncertainty Threshold:", self.uncertainty_threshold_slider,
+                           self.uncertainty_threshold_label)
             apply_row_tooltip(
                 self.uncertainty_threshold_slider,
                 "Minimum confidence required before a prediction is accepted as a normal\n"
@@ -737,8 +763,7 @@ class ThresholdsWidget(QGroupBox):
             self.iou_threshold_slider.valueChanged.connect(self._update_iou_label)
             main_window.iouChanged.connect(self._on_iou_changed)
             self.iou_threshold_label = QLabel(f"{self.iou_thresh:.2f}")
-            layout.addRow("IoU Threshold", self.iou_threshold_slider)
-            layout.addRow("", self.iou_threshold_label)
+            add_slider_row("IoU Threshold:", self.iou_threshold_slider, self.iou_threshold_label)
             apply_row_tooltip(
                 self.iou_threshold_slider,
                 "Intersection-over-Union threshold used by non-max suppression. Higher\n"
@@ -779,13 +804,24 @@ class ThresholdsWidget(QGroupBox):
             if hasattr(main_window, 'areaModeChanged'):
                 main_window.areaModeChanged.connect(self._on_area_mode_changed)
 
-            self.area_threshold_label = QLabel(self._area_label_text())
-            layout.addRow("Area Threshold Min", self.area_threshold_min_slider)
-            layout.addRow("Area Threshold Max", self.area_threshold_max_slider)
+            self.area_threshold_min_label = QLabel()
+            self.area_threshold_max_label = QLabel()
+            self.area_inactive_label = QLabel("Inactive")
+            self.area_inactive_label.setToolTip(
+                "The open image has no scale, so a real-world area filter cannot be applied to it.")
+            add_slider_row("Area Threshold Min:", self.area_threshold_min_slider,
+                           self.area_threshold_min_label)
+            add_slider_row("Area Threshold Max:", self.area_threshold_max_slider,
+                           self.area_threshold_max_label)
             # Units below the pair, since it is what the two handles are read in
             # rather than a setting of its own.
-            layout.addRow("Area Units", self.area_mode_combo)
-            layout.addRow("", self.area_threshold_label)
+            units_row = QHBoxLayout()
+            units_row.addWidget(self.area_mode_combo, 1)
+            units_row.addWidget(self.area_inactive_label)
+            units_label = QLabel("Area Units:")
+            layout.addRow(units_label, units_row)
+            self._slider_labels[self.area_mode_combo] = units_label
+            self._refresh_area_labels()
             apply_row_tooltip(
                 self.area_mode_combo,
                 "Image %: the bounds are a share of each image's area, so the same\n"
@@ -812,10 +848,8 @@ class ThresholdsWidget(QGroupBox):
                 "\n"
                 "The slider is logarithmic: each tick is one decade, spanning 0.0001% up\n"
                 "to 100% of the image.")
-            self.area_threshold_label.setToolTip(
-                "Current area filter range, as a percentage of the image area.\n"
-                "When an image is open the equivalent bounds are also shown - in\n"
-                "real-world units if that raster is scaled, otherwise in pixels.")
+            self.area_threshold_min_label.setToolTip("Current lower bound, in the chosen area units.")
+            self.area_threshold_max_label.setToolTip("Current upper bound, in the chosen area units.")
             self._refresh_area_mode_availability()
             try:
                 main_window.image_window.imageLoaded.connect(self._on_image_loaded)
@@ -852,12 +886,20 @@ class ThresholdsWidget(QGroupBox):
         self.main_window.update_iou_thresh(value)
         self.iou_threshold_label.setText(f"{value:.2f}")
     
-    def _area_label_text(self):
-        """The compact reading shown beside the sliders."""
+    def row_label(self, widget):
+        """The label in front of a threshold control, or None."""
+        return self._slider_labels.get(widget) or self.layout().labelForField(widget)
+
+    def _refresh_area_labels(self):
+        """Show the current bounds beside their sliders."""
+        low, high = format_area_bounds(self.area_thresh_min, self.area_thresh_max,
+                                       self.area_thresh_mode, current_area_unit(self.main_window))
+        self.area_threshold_min_label.setText(low)
+        self.area_threshold_max_label.setText(high)
+        # A filter that is silently doing nothing has to say so where the controls are
         image_area, m2_per_px = current_raster_metrics(self.main_window)
-        return format_area_label(self.area_thresh_min, self.area_thresh_max,
-                                 image_area, m2_per_px, self.area_thresh_mode,
-                                 current_area_unit(self.main_window))
+        self.area_inactive_label.setVisible(
+            self.area_thresh_mode == AREA_MODE_METRIC and bool(image_area) and not m2_per_px)
 
     def _push_area_status(self):
         """Put the full reading in the status bar.
@@ -892,7 +934,7 @@ class ThresholdsWidget(QGroupBox):
             slider.setTickInterval(tick)
             slider.setValue(area_value_to_slider(value, self.area_thresh_mode))
             slider.blockSignals(False)
-        self.area_threshold_label.setText(self._area_label_text())
+        self._refresh_area_labels()
 
     def _update_area_mode(self, index):
         """Hand a mode change to the main window, which owns the conversion."""
@@ -918,8 +960,8 @@ class ThresholdsWidget(QGroupBox):
         some rasters carry a scale at all - so a dialog left open across a
         navigation would otherwise keep showing the previous image's numbers.
         """
-        if hasattr(self, 'area_threshold_label'):
-            self.area_threshold_label.setText(self._area_label_text())
+        if hasattr(self, 'area_threshold_min_label'):
+            self._refresh_area_labels()
         self._refresh_area_mode_availability()
 
     def _update_area_label(self):
@@ -932,7 +974,7 @@ class ThresholdsWidget(QGroupBox):
         self.area_thresh_min = area_slider_to_value(min_val, self.area_thresh_mode)
         self.area_thresh_max = area_slider_to_value(max_val, self.area_thresh_mode)
         self.main_window.update_area_thresh(self.area_thresh_min, self.area_thresh_max)
-        self.area_threshold_label.setText(self._area_label_text())
+        self._refresh_area_labels()
         self._push_area_status()
     
     def initialize_thresholds(self):
@@ -1013,16 +1055,16 @@ class ThresholdsWidget(QGroupBox):
         if not hasattr(self, 'area_threshold_min_slider'):
             return
 
-        layout = self.layout()
         widgets = [self.area_threshold_min_slider,
                    self.area_threshold_max_slider,
-                   self.area_threshold_label]
+                   self.area_threshold_min_label,
+                   self.area_threshold_max_label]
         if hasattr(self, 'area_mode_combo'):
             widgets.append(self.area_mode_combo)
 
         for widget in widgets:
             widget.setEnabled(enabled)
-            label = layout.labelForField(widget) if layout is not None else None
+            label = self.row_label(widget)
             if label is not None:
                 label.setEnabled(enabled)
     

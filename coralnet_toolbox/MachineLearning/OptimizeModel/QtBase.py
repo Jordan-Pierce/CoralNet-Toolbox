@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (
     QSpinBox, QCheckBox, QDoubleSpinBox
 )
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Icons import get_icon, get_window_icon
 
 
@@ -290,13 +291,13 @@ class Base(QDialog):
         self.cancel_button.clicked.connect(self.reject)
         self.cancel_button.setToolTip("Close this dialog without exporting.")
 
-        self.export_button = QPushButton("Export")
+        self.export_button = mark_primary(QPushButton("Export"))
         self.export_button.clicked.connect(self.accept)
         self.export_button.setToolTip("Export the model with the configured parameters and optimization settings.\nExport will run in the background.")
 
         self.button_layout.addStretch()
-        self.button_layout.addWidget(self.cancel_button)
         self.button_layout.addWidget(self.export_button)
+        self.button_layout.addWidget(self.cancel_button)
 
         self.layout.addLayout(self.button_layout)
 

@@ -6,6 +6,7 @@ from packaging import version
 
 import torch
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Layout.QtAdsCompat import ads
 
 from PyQt5.QtGui import QMouseEvent, QIcon
@@ -4309,10 +4310,10 @@ class DeviceSelectionDialog(QDialog):
             "Metal for M-series Macs.")
         layout.addWidget(self.device_list)
 
-        self.ok_button = QPushButton("OK")
+        self.ok_button = mark_primary(QPushButton("OK"))
         self.ok_button.setToolTip("Confirm device selection and close this dialog")
         self.ok_button.clicked.connect(self.accept)
-        layout.addWidget(self.ok_button)
+        layout.addWidget(self.ok_button, 0, Qt.AlignRight)
 
         self.setLayout(layout)
 

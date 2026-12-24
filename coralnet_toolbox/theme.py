@@ -23,7 +23,7 @@ _configure_surface_format()
 # ──────────────────────────────────────────────────────────────────────────── #
 
 from PyQt5.QtCore import Qt, QSize
-from PyQt5.QtGui import QColor, QFont, QPalette
+from PyQt5.QtGui import QBrush, QColor, QFont, QPalette
 from PyQt5.QtWidgets import QApplication
 
 
@@ -55,6 +55,12 @@ ACCENT_ALT_COLOR = QColor("#2e4a90")
 DISABLED_COLOR = QColor("#555870")
 ATTENTION_COLOR = QColor("#ffd479")        # work that still needs a human: unverified, close calls
 SHADOW_COLOR = QColor(0, 0, 0, 80)
+
+# Table cell tints. Dark enough that the normal text colour stays readable on them.
+CELL_GOOD_COLOR = QColor("#1d3b2c")
+CELL_WARN_COLOR = QColor("#40391d")
+CELL_CONFLICT_COLOR = QColor("#52331a")
+CELL_BAD_COLOR = QColor("#4a262c")
 
 FONT_STACK = '"JetBrains Mono", "Cascadia Code", "Fira Code", monospace'
 APP_FONT_FAMILY = "JetBrains Mono"
@@ -243,6 +249,21 @@ def scale_qss(qss: str, scale_factor: float | None = None) -> str:
 # ─────────────────────────────────────────────────────────────────────────── #
 
 
+def tint_item(item, color=None) -> None:
+    """Set a table or list item's background to one of the CELL_ colours, or clear it."""
+    if item is not None:
+        item.setData(Qt.BackgroundRole, QBrush(color) if color is not None else None)
+
+
+def mark_primary(button):
+    """Give a dialog's main action the accent colour. Returns the button."""
+    button.setObjectName("primaryBtn")
+    # The name is only read when a button is styled, and one from a button box may already be
+    button.style().unpolish(button)
+    button.style().polish(button)
+    return button
+
+
 def build_palette() -> QPalette:
     pal = QPalette()
     pal.setColor(QPalette.Window, BACKGROUND_COLOR)
@@ -354,6 +375,11 @@ QPushButton#primaryBtn {
 QPushButton#primaryBtn:hover {
     background-color: #2347a0;
     border-color: #5090ff;
+}
+QPushButton#primaryBtn:disabled {
+    background-color: #151923;
+    color: #6b738b;
+    border-color: #252b3c;
 }
 
 QPushButton#resetBtn {

@@ -32,9 +32,9 @@ class MarginInput(QGroupBox):
         self.value_type.setToolTip("Pixels: Fixed pixel distances.\nPercentage: Margins as fraction of image dimensions (0.0-1.0).")
 
         type_layout.addWidget(QLabel("Type:"))
-        type_layout.addWidget(self.type_combo)
+        type_layout.addWidget(self.type_combo, 1)
         type_layout.addWidget(QLabel("Unit:"))
-        type_layout.addWidget(self.value_type)
+        type_layout.addWidget(self.value_type, 1)
         layout.addLayout(type_layout)
 
         # Stacked widget for different input types
@@ -42,26 +42,33 @@ class MarginInput(QGroupBox):
 
         # Single value widgets
         single_widget = QWidget()
-        single_layout = QHBoxLayout(single_widget)
+        single_layout = QGridLayout(single_widget)
+        single_layout.setContentsMargins(0, 0, 0, 0)
         self.single_spin = QSpinBox()
         self.single_spin.setRange(0, 10000)
         self.single_double = QDoubleSpinBox()
         self.single_double.setRange(0, 1)
         self.single_double.setSingleStep(0.1)
         self.single_double.setDecimals(2)
-        single_layout.addWidget(self.single_spin)
-        single_layout.addWidget(self.single_double)
+        single_layout.addWidget(QLabel("All Sides:"), 0, 0)
+        single_layout.addWidget(self.single_spin, 0, 1)
+        single_layout.addWidget(self.single_double, 0, 1)
+        single_layout.setColumnStretch(1, 1)
+        single_layout.setRowStretch(1, 1)
         self.single_double.hide()
 
         # Multiple values widgets
         multi_widget = QWidget()
         multi_layout = QGridLayout(multi_widget)
-        self.margin_spins = []
-        self.margin_doubles = []
-        positions = [("Top", 0, 1),
-                     ("Right", 1, 2),
-                     ("Bottom", 2, 1),
-                     ("Left", 1, 0)]
+        multi_layout.setContentsMargins(0, 0, 0, 0)
+        multi_layout.setColumnStretch(1, 1)
+        multi_layout.setColumnStretch(3, 1)
+        multi_layout.setRowStretch(2, 1)
+        spins, doubles = {}, {}
+        positions = [("Top", 0, 0),
+                     ("Bottom", 0, 2),
+                     ("Left", 1, 0),
+                     ("Right", 1, 2)]
 
         for label, row, col in positions:
             spin = QSpinBox()
@@ -72,11 +79,16 @@ class MarginInput(QGroupBox):
             double.setDecimals(2)
             double.hide()
 
-            self.margin_spins.append(spin)
-            self.margin_doubles.append(double)
-            multi_layout.addWidget(QLabel(label), row, col)
-            multi_layout.addWidget(spin, row + 1, col)
-            multi_layout.addWidget(double, row + 1, col)
+            spins[label] = spin
+            doubles[label] = double
+            multi_layout.addWidget(QLabel(f"{label}:"), row, col)
+            multi_layout.addWidget(spin, row, col + 1)
+            multi_layout.addWidget(double, row, col + 1)
+
+        # Callers index these as Top, Right, Bottom, Left
+        sides = ("Top", "Right", "Bottom", "Left")
+        self.margin_spins = [spins[side] for side in sides]
+        self.margin_doubles = [doubles[side] for side in sides]
 
         self.stack.addWidget(single_widget)
         self.stack.addWidget(multi_widget)

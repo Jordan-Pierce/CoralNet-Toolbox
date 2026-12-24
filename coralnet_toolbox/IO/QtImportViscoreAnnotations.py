@@ -9,6 +9,7 @@ from PyQt5.QtWidgets import (QFileDialog, QApplication, QMessageBox, QDialog,
                              QVBoxLayout, QLabel, QHBoxLayout, QPushButton, QLineEdit,
                              QSpinBox, QGroupBox, QFormLayout, QStyle)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Annotations.QtPatchAnnotation import PatchAnnotation
 
 from coralnet_toolbox.QtProgressBar import ProgressBar
@@ -108,7 +109,7 @@ class ImportViscoreAnnotations(QDialog):
         """Set up the bottom buttons layout."""
         buttons_layout = QHBoxLayout()
 
-        self.import_button = QPushButton("Import")
+        self.import_button = mark_primary(QPushButton("Import"))
         self.import_button.setToolTip("Import annotations from the selected Viscore CSV file.")
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setToolTip("Close this dialog without importing.")
@@ -116,6 +117,7 @@ class ImportViscoreAnnotations(QDialog):
         self.import_button.clicked.connect(self.import_annotations)
         self.cancel_button.clicked.connect(self.reject)
 
+        buttons_layout.addStretch()
         buttons_layout.addWidget(self.import_button)
         buttons_layout.addWidget(self.cancel_button)
 

@@ -9,6 +9,7 @@ from PyQt5.QtWidgets import (QFileDialog, QApplication, QMessageBox, QDialog,
                              QLineEdit, QFormLayout, QHBoxLayout, QLabel, QTabWidget,
                              QWidget)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Annotations.QtPatchAnnotation import PatchAnnotation
 
 from coralnet_toolbox.QtProgressBar import ProgressBar
@@ -186,7 +187,7 @@ class ExportViscoreAnnotations(QDialog):
         """Set up the bottom buttons layout."""
         buttons_layout = QHBoxLayout()
 
-        self.export_button = QPushButton("Export")
+        self.export_button = mark_primary(QPushButton("Export"))
         self.export_button.setToolTip("Export annotations to Viscore CSV format.")
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setToolTip("Close this dialog without exporting.")
@@ -194,6 +195,7 @@ class ExportViscoreAnnotations(QDialog):
         self.export_button.clicked.connect(self.export_annotations)
         self.cancel_button.clicked.connect(self.reject)
 
+        buttons_layout.addStretch()
         buttons_layout.addWidget(self.export_button)
         buttons_layout.addWidget(self.cancel_button)
 

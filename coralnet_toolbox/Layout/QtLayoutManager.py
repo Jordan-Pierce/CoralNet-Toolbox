@@ -17,6 +17,7 @@ from PyQt5.QtCore import QByteArray
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
                              QLineEdit, QPushButton, QMessageBox)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.paths import app_dir
 
 
@@ -54,7 +55,8 @@ class SaveLayoutDialog(QDialog):
         # Buttons
         button_layout = QHBoxLayout()
 
-        save_button = QPushButton("Save")
+        button_layout.addStretch()
+        save_button = mark_primary(QPushButton("Save"))
         save_button.clicked.connect(self.on_save)
         save_button.setToolTip("Save this window layout configuration with the specified name.")
         button_layout.addWidget(save_button)

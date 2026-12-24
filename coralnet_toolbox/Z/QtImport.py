@@ -3,12 +3,14 @@ import os
 import difflib
 
 from PyQt5.QtCore import Qt, pyqtSignal, QMimeData, QSize
-from PyQt5.QtGui import QColor, QIcon, QDrag, QPixmap, QPainter, QBrush
+from PyQt5.QtGui import QIcon, QDrag, QPixmap, QPainter
 from PyQt5.QtWidgets import (QApplication, QDialog, QVBoxLayout, QHBoxLayout, QTableWidget, 
                              QTableWidgetItem, QHeaderView, QLabel, QPushButton, QListWidget, 
                              QAbstractItemView, QFileDialog, QSplitter, QMessageBox,
                              QGroupBox, QFormLayout, QScrollArea, QMenu, QComboBox, QSizePolicy)
 
+from coralnet_toolbox.theme import (CELL_BAD_COLOR, CELL_CONFLICT_COLOR, CELL_GOOD_COLOR,
+                                    CELL_WARN_COLOR, mark_primary, tint_item)
 from coralnet_toolbox.Icons import get_icon, get_window_icon
 from coralnet_toolbox.utilities import (
     detect_z_channel_units_from_file,
@@ -22,27 +24,10 @@ from coralnet_toolbox.utilities import (
 # ----------------------------------------------------------------------------------------------------------------------
 
 
-COLOR_MATCHED = QColor(220, 255, 220)   # Light Green
-COLOR_PARTIAL = QColor(255, 255, 220)   # Light Yellow
-COLOR_MISSING = QColor(255, 220, 220)   # Light Red
-COLOR_CONFLICT = QColor(255, 200, 150)  # Orange
-
-
-def _foreground_for_background(background):
-    """Return a readable foreground color for the given background."""
-    red, green, blue, _ = QColor(background).getRgb()
-    luminance = (0.299 * red + 0.587 * green + 0.114 * blue) / 255.0
-    return QColor(0, 0, 0) if luminance > 0.5 else QColor(255, 255, 255)
-
-
-def _apply_item_color(item, background):
-    """Apply a background color and a readable foreground color to a table/list item."""
-    if item is None:
-        return
-
-    background_color = QColor(background)
-    item.setBackground(QBrush(background_color))
-    item.setForeground(QBrush(_foreground_for_background(background_color)))
+COLOR_MATCHED = CELL_GOOD_COLOR
+COLOR_PARTIAL = CELL_WARN_COLOR
+COLOR_MISSING = CELL_BAD_COLOR
+COLOR_CONFLICT = CELL_CONFLICT_COLOR
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -418,16 +403,16 @@ class ZImportDialog(QDialog):
         # Add stretch to push right-side buttons to the right
         btn_layout.addStretch()
 
-        # Right side buttons (Cancel and Confirm)
+        # Right side buttons (Confirm and Cancel)
+        btn_confirm = mark_primary(QPushButton("Confirm Mapping"))
+        btn_confirm.clicked.connect(self.finalize_mapping)
+        btn_confirm.setToolTip("Confirm and import the Z-channel file mappings.")
+        btn_layout.addWidget(btn_confirm)
+
         btn_cancel = QPushButton("Cancel")
         btn_cancel.clicked.connect(self.close)
         btn_cancel.setToolTip("Close this dialog without importing Z-channel files.")
         btn_layout.addWidget(btn_cancel)
-
-        btn_confirm = QPushButton("Confirm Mapping")
-        btn_confirm.clicked.connect(self.finalize_mapping)
-        btn_confirm.setToolTip("Confirm and import the Z-channel file mappings.")
-        btn_layout.addWidget(btn_confirm)
         
         self.main_layout.addLayout(btn_layout)
 
@@ -568,7 +553,7 @@ class ZImportDialog(QDialog):
             row (int): Table row index
             status (str): Match status string
         """
-        color = QColor(Qt.white)
+        color = None
         if "Auto" in status:
             color = COLOR_MATCHED
         elif "Review" in status:
@@ -579,13 +564,13 @@ class ZImportDialog(QDialog):
             color = COLOR_CONFLICT
             
         for c in range(4):  # Color first 4 columns, not status
-            _apply_item_color(self.table.item(row, c), color)
+            tint_item(self.table.item(row, c), color)
     
     def update_z_file_colors(self):
         """
         Update the colors of z-files in the right panel to show which are in use.
-        Files that are matched get a light green background.
-        Files that are unmatched remain white.
+        Files that are matched get a green background.
+        Files that are unmatched have no background.
         """
         # Get all currently mapped z-file paths
         mapped_z_paths = set()
@@ -600,9 +585,9 @@ class ZImportDialog(QDialog):
             
             # Color the item based on whether it's in use
             if z_path in mapped_z_paths:
-                _apply_item_color(item, COLOR_MATCHED)  # Light green for in-use files
+                tint_item(item, COLOR_MATCHED)
             else:
-                _apply_item_color(item, Qt.white)  # White for available files
+                tint_item(item)
 
     def handle_manual_drop(self, row, z_path):
         """

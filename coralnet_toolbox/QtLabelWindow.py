@@ -14,6 +14,7 @@ from PyQt5.QtWidgets import (QSizePolicy, QMessageBox, QCheckBox, QToolButton, Q
                              QListWidget, QListWidgetItem, QComboBox, QLabel,
                              QMenu, QActionGroup, QToolTip, QFrame, QGridLayout)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Icons import get_icon, get_window_icon
 from coralnet_toolbox import theme as app_theme
 
@@ -2493,7 +2494,8 @@ class AddLabelDialog(QDialog):
         self.layout.addWidget(self.color_button)
 
         self.button_box = QHBoxLayout()
-        self.ok_button = QPushButton("OK", self)
+        self.button_box.addStretch()
+        self.ok_button = mark_primary(QPushButton("OK", self))
         self.ok_button.clicked.connect(self.validate_and_accept)
         self.ok_button.setToolTip("Create the new label with the specified properties.")
         self.button_box.addWidget(self.ok_button)
@@ -2581,7 +2583,8 @@ class EditLabelDialog(QDialog):
         self.layout.addWidget(self.color_button)
 
         self.button_box = QHBoxLayout()
-        self.ok_button = QPushButton("OK", self)
+        self.button_box.addStretch()
+        self.ok_button = mark_primary(QPushButton("OK", self))
         self.ok_button.clicked.connect(self.validate_and_accept)
         self.ok_button.setToolTip("Apply changes to the label.")
         self.button_box.addWidget(self.ok_button)
@@ -2721,7 +2724,8 @@ class BulkMapDialog(QDialog):
 
         # Buttons
         self.button_box = QHBoxLayout()
-        self.ok_button = QPushButton("OK", self)
+        self.button_box.addStretch()
+        self.ok_button = mark_primary(QPushButton("OK", self))
         self.ok_button.clicked.connect(self._on_ok)
         self.ok_button.setEnabled(False)
         self.ok_button.setToolTip("Apply the mapping: merge all selected source labels into the target label.")

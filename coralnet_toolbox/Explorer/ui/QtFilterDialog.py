@@ -20,6 +20,7 @@ from PyQt5.QtWidgets import (
     QPushButton, QShortcut, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox import theme as app_theme
 from coralnet_toolbox.Explorer.core.annotation_filters import ANNOTATION_FILTERS, FacetIndex, FilterState
 from coralnet_toolbox.Icons import get_window_icon
@@ -360,13 +361,13 @@ class AnnotationFilterDialog(QDialog):
         none_button.clicked.connect(lambda: self.tab_widget.currentWidget().deselect_shown())
         button_row.addWidget(none_button)
         button_row.addStretch(1)
-        cancel_button = QPushButton("Cancel", self)
-        cancel_button.clicked.connect(self.reject)
-        button_row.addWidget(cancel_button)
-        ok_button = QPushButton("OK", self)
+        ok_button = mark_primary(QPushButton("OK", self))
         ok_button.setToolTip("Set this filter (Ctrl+Enter)")
         ok_button.clicked.connect(self.accept)
         button_row.addWidget(ok_button)
+        cancel_button = QPushButton("Cancel", self)
+        cancel_button.clicked.connect(self.reject)
+        button_row.addWidget(cancel_button)
         layout.addLayout(button_row)
 
         # Enter belongs to the search boxes (select every row shown), so no

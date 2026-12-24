@@ -24,6 +24,7 @@ from PyQt5.QtWidgets import (QFileDialog, QScrollArea, QMessageBox, QWidget, QVB
                              QFormLayout, QTabWidget, QDoubleSpinBox, QGroupBox, QFrame, QSpinBox)
 
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.MachineLearning.Callbacks import TrainingSignalEmitter
 from coralnet_toolbox.MachineLearning.Callbacks import create_training_callbacks
 from coralnet_toolbox.MachineLearning.Community.cfg import get_available_configs
@@ -1416,7 +1417,7 @@ class Base(QDialog):
         button_layout.addStretch()
 
         # Add OK and Cancel buttons
-        self.buttons = QPushButton("OK")
+        self.buttons = mark_primary(QPushButton("OK"))
         self.buttons.clicked.connect(self.accept)
         self.buttons.setToolTip("Start training with the configured parameters.\nTraining will run in the background.")
         button_layout.addWidget(self.buttons)

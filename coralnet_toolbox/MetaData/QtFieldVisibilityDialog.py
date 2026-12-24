@@ -2,6 +2,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel,
                              QListWidget, QListWidgetItem, QPushButton, QAbstractItemView)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Icons import get_icon, get_window_icon
 
 
@@ -131,8 +132,9 @@ class FieldVisibilityDialog(QDialog):
         """Set up the OK / Cancel row."""
         button_layout = QHBoxLayout()
 
-        self.ok_button = QPushButton("OK")
+        self.ok_button = mark_primary(QPushButton("OK"))
         self.ok_button.clicked.connect(self.accept)
+        button_layout.addStretch()
         button_layout.addWidget(self.ok_button)
 
         self.cancel_button = QPushButton("Cancel")

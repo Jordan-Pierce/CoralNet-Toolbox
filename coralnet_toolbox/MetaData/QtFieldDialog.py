@@ -2,6 +2,7 @@ from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QGr
                              QLineEdit, QComboBox, QPushButton, QMessageBox, QSpinBox,
                              QDoubleSpinBox, QCheckBox, QPlainTextEdit, QLabel)
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.MetaData.QtMetaDataSchema import FIELD_TYPES
 from coralnet_toolbox.MetaData.QtMetaDataSchema import MetaDataField
 
@@ -195,8 +196,9 @@ class FieldDialogBase(QDialog):
         """Set up the OK / Cancel row."""
         button_layout = QHBoxLayout()
 
-        self.ok_button = QPushButton("OK")
+        self.ok_button = mark_primary(QPushButton("OK"))
         self.ok_button.clicked.connect(self.validate_and_accept)
+        button_layout.addStretch()
         button_layout.addWidget(self.ok_button)
 
         self.cancel_button = QPushButton("Cancel")

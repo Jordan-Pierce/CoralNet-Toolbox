@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (QFileDialog, QVBoxLayout, QPushButton, QLabel, QLin
                              QDialog, QApplication, QMessageBox, QGroupBox, QGridLayout,
                              QHBoxLayout, QFormLayout, QComboBox, QSpinBox, QSlider,
                              QDoubleSpinBox, QTimeEdit, QTabWidget, QWidget)
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.QtProgressBar import ProgressBar
 from coralnet_toolbox.Icons import get_window_icon
 from coralnet_toolbox.utilities import STATUS_SUMMARY_MS, plural, show_status
@@ -631,7 +632,7 @@ class ImportFrames(QDialog):
         action_buttons_layout = QHBoxLayout()
 
         self.extract_button = QPushButton("Extract")
-        self.extract_import_button = QPushButton("Extract and Import")
+        self.extract_import_button = mark_primary(QPushButton("Extract and Import"))
         self.cancel_button = QPushButton("Cancel")
 
         self.extract_button.clicked.connect(lambda: self.import_frames(import_after=False))
@@ -644,6 +645,7 @@ class ImportFrames(QDialog):
         self.cancel_button.clicked.connect(self.reject)
         self.cancel_button.setToolTip("Close this dialog without extracting any frames.")
 
+        action_buttons_layout.addStretch()
         action_buttons_layout.addWidget(self.extract_button)
         action_buttons_layout.addWidget(self.extract_import_button)
         action_buttons_layout.addWidget(self.cancel_button)

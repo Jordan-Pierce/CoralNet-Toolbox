@@ -3,7 +3,6 @@ import random
 import ujson as json
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QBrush, QColor
 from PyQt5.QtWidgets import (QFileDialog, QMessageBox, QCheckBox, QComboBox,
                              QVBoxLayout, QLabel, QLineEdit, QDialog, QHBoxLayout,
                              QPushButton, QFormLayout, QDialogButtonBox, QDoubleSpinBox,
@@ -699,6 +698,7 @@ class Base(QDialog):
 
         # Add OK and Cancel buttons
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self)
+        app_theme.mark_primary(self.buttons.button(QDialogButtonBox.Ok))
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         button_layout.addWidget(self.buttons)
@@ -718,17 +718,7 @@ class Base(QDialog):
             color: The color to set as the background.
         """
         item = self.label_counts_table.item(row, column)
-        if item is not None:
-            background = QColor(color)
-            item.setBackground(QBrush(background))
-            item.setForeground(QBrush(self._foreground_for_background(background)))
-
-    @staticmethod
-    def _foreground_for_background(background):
-        """Return a readable text color for the given background."""
-        red, green, blue, _ = QColor(background).getRgb()
-        luminance = (0.299 * red + 0.587 * green + 0.114 * blue) / 255.0
-        return QColor(0, 0, 0) if luminance > 0.5 else QColor(255, 255, 255)
+        app_theme.tint_item(item, color)
 
     def browse_output_dir(self):
         """
@@ -1701,8 +1691,8 @@ class Base(QDialog):
 
                 unlabeled_video_export = self.allows_unlabeled_video_export() and self.include_negatives_radio.isChecked()
 
-                red = QColor(255, 220, 220)
-                green = QColor(220, 255, 220)
+                red = app_theme.CELL_BAD_COLOR
+                green = app_theme.CELL_GOOD_COLOR
 
                 # Whole-split emptiness, read once instead of once per row
                 train_empty = self.train_ratio > 0 and len(self.train_images) == 0

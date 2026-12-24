@@ -18,6 +18,7 @@ from PyQt5.QtWidgets import (
     QListWidget, QListWidgetItem, QTabWidget
 )
 
+from coralnet_toolbox.theme import mark_primary
 from coralnet_toolbox.Annotations.QtPatchAnnotation import PatchAnnotation
 from coralnet_toolbox.Annotations.QtPolygonAnnotation import PolygonAnnotation
 from coralnet_toolbox.Annotations.QtRectangleAnnotation import RectangleAnnotation
@@ -289,11 +290,8 @@ class ExportGeoJSONAnnotations(QDialog):
         button_layout = QHBoxLayout()
         button_layout.addStretch()
 
-        self.export_button = QPushButton("Export")
-        self.export_button.setObjectName("primaryButton")
+        self.export_button = mark_primary(QPushButton("Export"))
         self.export_button.clicked.connect(self.export_data)
-        self.export_button.setMinimumWidth(120)
-        self.export_button.setMinimumHeight(30)
         self.export_button.setToolTip(
             "Export annotations to the selected vector format (GeoJSON, GeoPackage,\n"
             "or Shapefile).")
@@ -302,8 +300,8 @@ class ExportGeoJSONAnnotations(QDialog):
         self.cancel_button.clicked.connect(self.reject)
         self.cancel_button.setToolTip("Close this dialog without exporting.")
 
-        button_layout.addWidget(self.cancel_button)
         button_layout.addWidget(self.export_button)
+        button_layout.addWidget(self.cancel_button)
 
         self.layout.addLayout(button_layout)
 
