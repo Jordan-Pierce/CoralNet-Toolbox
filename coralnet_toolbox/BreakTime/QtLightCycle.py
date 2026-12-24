@@ -3,6 +3,7 @@
 #   https://www.a1k0n.net/2010/03/04/google-ai-challenge-postmortem.html
 
 import random
+import time
 from collections import deque
 
 
@@ -36,6 +37,15 @@ OPPOSITE = {UP: DOWN, DOWN: UP, LEFT: RIGHT, RIGHT: LEFT}
 DELTA    = {UP: (0, -1), DOWN: (0, 1), LEFT: (-1, 0), RIGHT: (1, 0)}
 NBRS     = ((-1, 0), (1, 0), (0, -1), (0, 1))
 
+START_LIVES  = 3
+MAX_ENEMIES  = 3    # one on level 1, two on level 2, three from level 3 on
+MAX_QUEUED   = 3    # turns remembered ahead of the cycle
+ROUND_DELAY  = 18   # ticks the board stays up after a round ends
+LAPSE_TICKS  = 6    # how long an enemy rides on without thinking after a lapse
+LAPSE_CHANCE = 0.0  # chance of a lapse per tick on level 1; 0.12 gives the player a fair chance
+LAPSE_DROP   = 0.02 # how much that falls with each level
+THINK_TIME   = 0.025 # seconds the enemies may think per tick, between them
+
 
 # ----------------------------------------------------------------------------------------------------------------------
 # LightCycle
@@ -51,6 +61,7 @@ class LightCycle:
         self.color     = color
         self.trail     = [(start_x, start_y)]
         self.alive     = True
+        self.lapse     = 0      # ticks an enemy still rides on without thinking
 
     def move(self):
         if not self.alive:
@@ -79,37 +90,51 @@ class LightCycle:
 
 
 # ----------------------------------------------------------------------------------------------------------------------
-# LightCycleAI  --  faithful 1v1 implementation of the a1k0n algorithm
+# LightCycleAI  --  based on the a1k0n algorithm
 # ----------------------------------------------------------------------------------------------------------------------
+
+class OutOfTime(Exception):
+    """The enemy has used up its thinking time for this move."""
+
 
 class LightCycleAI:
     """
-    1v1 Light Cycle AI based on the Google AI Challenge 2010 winning algorithm.
+    Light Cycle AI that hunts the player, after the Google AI Challenge 2010 winner.
 
-    Components (in descending order of impact):
-      1. Chamber tree / battlefront heuristic  -- the contest-winning idea
-      2. Data-mined Voronoi coefficients        -- K1 = 0.055, K2 = 0.194
-      3. Iterative-deepening endgame search     -- greedy-fill leaves
-      4. Minimax with alpha-beta pruning        -- Voronoi evaluation at leaves
-      5. Checkerboard parity territory bound    -- tighter endgame count
-      6. Wall-hugging edge tiebreaker           -- automatic boundary-following
+      1. Minimax with alpha-beta pruning, over the whole board: which cells does
+         each cycle reach first?  Taking cells from the player counts for more than
+         gaining them, and the enemies share the job of boxing the player in.
+      2. A pull towards the spot in front of the player, to cut them off.
+      3. Endgame search once walled off, to outlast the player.
+
+    It looks two moves ahead (one each), then further while its thinking time lasts,
+    and plays the best move from the last depth it finished.
+
+    The board is one big integer with a bit per cell, so spreading out from a cycle
+    by one step in every direction is four shifts.  That makes it fast enough to
+    look at the whole board thousands of times a second.
     """
 
-    def __init__(self, difficulty="Medium"):
+    HUNT     = 1.5    # worth of a cell taken from the player, against one gained
+    PURSUIT  = 1.0    # cost per cell of distance to the spot in front of the player
+    TURN     = 6.0    # cost of turning, in cells; keeps the lines long and straight
+    CRASH    = 100000
+    REACH    = 120    # steps to spread out; more only matters in long corridors, and is slow
+
+    def __init__(self, difficulty="Medium", enemies=1):
         cfg = {
             "Easy":   dict(search_depth=2, endgame_depth=3, mistake_chance=0.12),
-            "Medium": dict(search_depth=3, endgame_depth=4, mistake_chance=0.06),
+            "Medium": dict(search_depth=4, endgame_depth=4, mistake_chance=0.06),
             "Hard":   dict(search_depth=4, endgame_depth=5, mistake_chance=0.02),
-            "Insane": dict(search_depth=5, endgame_depth=6, mistake_chance=0.00),
-        }.get(difficulty, dict(search_depth=3, endgame_depth=4, mistake_chance=0.06))
+            "Insane": dict(search_depth=4, endgame_depth=6, mistake_chance=0.00),
+        }.get(difficulty, dict(search_depth=4, endgame_depth=4, mistake_chance=0.06))
 
-        self.search_depth   = cfg["search_depth"]
+        self.search_depth   = cfg["search_depth"]    # even; past 4 it played no better, only more timidly
+        self.think_time     = THINK_TIME / enemies
+        self.deadline       = float('inf')
         self.endgame_depth  = cfg["endgame_depth"]
         self.mistake_chance = cfg["mistake_chance"]
-
-        # Coefficients from data-mining 11,691 contest games (post-mortem "data mining")
-        self.K1 = 0.055   # node coefficient
-        self.K2 = 0.194   # edge coefficient (double-counted open neighbours)
+        self.endgame_work   = 2700 // enemies   # cells the endgame search may fill per move
 
     # ------------------------------------------------------------------
     # Low-level helpers
@@ -138,424 +163,112 @@ class LightCycleAI:
         )
 
     # ------------------------------------------------------------------
-    # Separation check  (endgame trigger)
+    # Board as bits
     # ------------------------------------------------------------------
+
+    # Cell (x, y) is bit y * (width + 1) + x.  The extra column is never free, so
+    # stepping off the left or right edge can't wrap onto the next row.
 
     @staticmethod
-    def _separated(bw, bh, occ, p_pos, o_pos):
-        """True iff p_pos and o_pos are in different connected components of free space."""
-        visited = {p_pos}
-        q = deque([p_pos])
-        while q:
-            x, y = q.popleft()
-            if (x, y) == o_pos:
-                return False
-            for dx, dy in NBRS:
-                nb = (x + dx, y + dy)
-                nx, ny = nb
-                if (0 <= nx < bw and 0 <= ny < bh
-                        and nb not in occ and nb not in visited):
-                    visited.add(nb)
-                    q.append(nb)
-        return True
+    def _bit(bw, pos):
+        return 1 << (pos[1] * (bw + 1) + pos[0])
 
-    # ------------------------------------------------------------------
-    # Voronoi territories  (simultaneous BFS from both players)
-    # ------------------------------------------------------------------
-
-    def _voronoi(self, bw, bh, occ, p_pos, o_pos):
-        """
-        Compute Voronoi diagram: each free cell is 'player', 'opponent', or 'neutral'.
-
-        Returns (territories_dict, p_nodes, p_edges, o_nodes, o_edges).
-        Edges are open-neighbour counts summed over owned cells (double-counted,
-        matching the original contest's metric).
-
-        occ should already have the head positions removed so BFS starts
-        from accessible cells.
-        """
-        dist  = {}
-        owner = {}
-        q     = deque()
-
-        for pos, who in ((p_pos, 'player'), (o_pos, 'opponent')):
-            dist[pos]  = 0
-            owner[pos] = who
-            q.append((pos[0], pos[1], 0, who))
-
-        while q:
-            x, y, d, who = q.popleft()
-            if dist.get((x, y), 9999) < d:
-                continue
-            for dx, dy in NBRS:
-                nx, ny = x + dx, y + dy
-                nb     = (nx, ny)
-                if not (0 <= nx < bw and 0 <= ny < bh) or nb in occ:
-                    continue
-                nd = d + 1
-                if nb not in dist:
-                    dist[nb]  = nd
-                    owner[nb] = who
-                    q.append((nx, ny, nd, who))
-                elif dist[nb] == nd and owner.get(nb) != who:
-                    owner[nb] = 'neutral'
-
-        p_n = p_e = o_n = o_e = 0
-        for (x, y), w in owner.items():
-            if (x, y) in (p_pos, o_pos):
-                continue                             # heads are already occupied
-            e = self._open_nbrs(bw, bh, occ, x, y)
-            if w == 'player':
-                p_n += 1; p_e += e
-            elif w == 'opponent':
-                o_n += 1; o_e += e
-
-        return owner, p_n, p_e, o_n, o_e
-
-    # ------------------------------------------------------------------
-    # Checkerboard territory  (tighter endgame upper bound)
-    # ------------------------------------------------------------------
-
-    def _checkerboard(self, bw, bh, occ, p_pos, o_pos):
-        """
-        Rerun Voronoi and count red/black squares per player.
-
-        Upper bound on fillable squares = 2*min(red,black) + min(1,|red-black|).
-        Players alternate colours on every step, so a colour surplus is wasted.
-        Returns (p_effective, o_effective).
-        """
-        dist  = {}
-        owner = {}
-        q     = deque()
-        for pos, who in ((p_pos, 'player'), (o_pos, 'opponent')):
-            dist[pos]  = 0
-            owner[pos] = who
-            q.append((pos[0], pos[1], 0, who))
-
-        while q:
-            x, y, d, who = q.popleft()
-            if dist.get((x, y), 9999) < d:
-                continue
-            for dx, dy in NBRS:
-                nx, ny = x + dx, y + dy
-                nb     = (nx, ny)
-                if not (0 <= nx < bw and 0 <= ny < bh) or nb in occ:
-                    continue
-                nd = d + 1
-                if nb not in dist:
-                    dist[nb]  = nd
-                    owner[nb] = who
-                    q.append((nx, ny, nd, who))
-                elif dist[nb] == nd and owner.get(nb) != who:
-                    owner[nb] = 'neutral'
-
-        p_r = p_b = o_r = o_b = 0
-        for (x, y), w in owner.items():
-            red = (x + y) % 2 == 0
-            if w == 'player':
-                if red: p_r += 1
-                else:   p_b += 1
-            elif w == 'opponent':
-                if red: o_r += 1
-                else:   o_b += 1
-
-        def eff(r, b):
-            return 2 * min(r, b) + min(1, abs(r - b))
-
-        return eff(p_r, p_b), eff(o_r, o_b)
-
-    # ------------------------------------------------------------------
-    # Articulation points  (iterative Tarjan's, safe for large boards)
-    # ------------------------------------------------------------------
-
-    def _articulation_points(self, bw, bh, occ):
-        """
-        Find all articulation points (cut vertices) in the free-space graph.
-        Removing an AP disconnects the graph into separate chambers.
-        Uses iterative DFS to stay within Python's stack limits on 80x60 boards.
-        """
-        free   = []
-        to_idx = {}
-        for x in range(bw):
-            for y in range(bh):
-                p = (x, y)
-                if p not in occ:
-                    to_idx[p] = len(free)
-                    free.append(p)
-
-        n = len(free)
-        if n <= 2:
-            return set()
-
-        adj = [[] for _ in range(n)]
-        for i, (x, y) in enumerate(free):
-            for dx, dy in NBRS:
-                nb = (x + dx, y + dy)
-                if nb in to_idx:
-                    adj[i].append(to_idx[nb])
-
-        disc      = [-1] * n
-        low       = [0]  * n
-        parent    = [-1] * n
-        ap        = [False] * n
-        child_cnt = [0]  * n
-        timer     = [0]
-
-        for start in range(n):
-            if disc[start] != -1:
-                continue
-            disc[start] = low[start] = timer[0]; timer[0] += 1
-            stack = [[start, 0]]          # [node, next_neighbour_index]
-
-            while stack:
-                u, i = stack[-1]
-                if i < len(adj[u]):
-                    stack[-1][1] += 1
-                    v = adj[u][i]
-                    if disc[v] == -1:
-                        child_cnt[u] += 1
-                        parent[v]     = u
-                        disc[v] = low[v] = timer[0]; timer[0] += 1
-                        stack.append([v, 0])
-                    elif v != parent[u]:
-                        low[u] = min(low[u], disc[v])
-                else:
-                    stack.pop()
-                    if stack:
-                        p_node = stack[-1][0]
-                        low[p_node] = min(low[p_node], low[u])
-                        if parent[p_node] == -1:
-                            if child_cnt[p_node] > 1:
-                                ap[p_node] = True
-                        elif low[u] >= disc[p_node]:
-                            ap[p_node] = True
-
-        return {free[i] for i in range(n) if ap[i]}
-
-    # ------------------------------------------------------------------
-    # Chamber tree helpers
-    # ------------------------------------------------------------------
-
-    def _flood_chamber(self, bw, bh, occ, territories, start, aps, forbidden):
-        """
-        Flood-fill the current 'chamber' starting from `start`.
-
-        Stops at articulation points (records them as borders for later recursion)
-        but always enters `start` even when it is itself an AP.
-
-        Returns (node_count, edge_count, border_ap_set, visited_cells).
-        """
-        visited    = set()
-        border_aps = set()
-        nodes = edges = 0
-        stack = [start]
-
-        while stack:
-            pos = stack.pop()
-            if pos in visited or pos in forbidden:
-                continue
-            t = territories.get(pos)
-            if t not in ('player', 'neutral'):
-                continue
-            # Treat APs as chamber boundaries -- but always enter the start cell
-            if pos in aps and pos != start:
-                border_aps.add(pos)
-                continue
-
-            visited.add(pos)
-            nodes += 1
-            x, y = pos
-            for dx, dy in NBRS:
-                nb = (x + dx, y + dy)
-                nx, ny = nb
-                if not (0 <= nx < bw and 0 <= ny < bh) or nb in occ:
-                    continue
-                if territories.get(nb) in ('player', 'neutral'):
-                    edges += 1
-                    if nb not in visited and nb not in forbidden:
-                        stack.append(nb)
-
-        return nodes, edges, border_aps, visited
-
-    def _is_battlefront(self, bw, bh, occ, territories, start, aps, forbidden):
-        """
-        True if the chamber accessible from `start` (without crossing APs or
-        `forbidden`) contains a neutral square or is adjacent to opponent territory.
-        That makes it a 'battlefront' chamber -- it contests the Voronoi boundary.
-        """
-        stack   = [start]
-        visited = set()
-
-        while stack:
-            pos = stack.pop()
-            if pos in visited or pos in forbidden:
-                continue
-            if pos in aps and pos != start:
-                continue                             # don't cross APs
-            t = territories.get(pos)
-            if t in ('neutral', 'opponent'):
-                return True
-            if t != 'player':
-                continue
-            visited.add(pos)
-            x, y = pos
-            for dx, dy in NBRS:
-                nb = (x + dx, y + dy)
-                nx, ny = nb
-                if not (0 <= nx < bw and 0 <= ny < bh) or nb in occ:
-                    continue
-                if territories.get(nb) in ('neutral', 'opponent'):
-                    return True
-                if nb not in visited and nb not in forbidden:
-                    stack.append(nb)
-
-        return False
-
-    # ------------------------------------------------------------------
-    # Chamber tree  (the contest-winning heuristic)
-    # ------------------------------------------------------------------
-
-    def _max_articulated_space(self, bw, bh, occ, territories, start_pos, aps):
-        """
-        Chamber-tree evaluation -- a1k0n's key insight from the post-mortem.
-
-        When a player is not in the chamber that borders the battlefront they face
-        a mutual-exclusion choice: fill safe chambers OR move to contest the
-        battlefront.  Naive Voronoi counts both, wildly overestimating territory.
-
-        Algorithm (recursive):
-          1. Flood-fill the current chamber, noting bordering APs.
-          2. For each adjacent chamber (via AP):
-             - BATTLEFRONT chamber -> value = 1 (just the entry cost).
-               Ignore the current chamber's size; you cannot claim both.
-             - SAFE chamber        -> value = current + recurse(child).
-          3. Return the maximum achievable (nodes, edges).
-        """
-        def recurse(pos, forbidden):
-            nodes, edges, border_aps, my_cells = self._flood_chamber(
-                bw, bh, occ, territories, pos, aps, forbidden)
-
-            if not border_aps:
-                return nodes, edges
-
-            new_forbidden  = forbidden | my_cells
-            best_n, best_e = nodes, edges          # default: stay in current chamber
-
-            for ap in border_aps:
-                ax, ay = ap
-                for dx, dy in NBRS:
-                    child = (ax + dx, ay + dy)
-                    cx, cy = child
-                    if not (0 <= cx < bw and 0 <= cy < bh) or child in occ:
-                        continue
-                    if child in new_forbidden:
-                        continue
-                    if territories.get(child) not in ('player', 'neutral'):
-                        continue
-
-                    bf_forbidden = new_forbidden | {ap}
-                    is_bf = self._is_battlefront(
-                        bw, bh, occ, territories, child, aps, bf_forbidden)
-
-                    if is_bf:
-                        # Battlefront: ignore current chamber, count only entry cost
-                        pot_n, pot_e = 1, 0
-                    else:
-                        # Safe child chamber: accumulate sizes
-                        child_n, child_e = recurse(child, new_forbidden | {ap})
-                        pot_n = nodes + child_n
-                        pot_e = edges + child_e
-
-                    if pot_n > best_n:
-                        best_n, best_e = pot_n, pot_e
-
-            return best_n, best_e
-
-        # Exclude start_pos from forbidden so the flood fill can enter it
-        return recurse(start_pos, occ - {start_pos})
+    def _free_cells(self, bw, bh, occ):
+        free = 0
+        for y in range(bh):
+            free |= ((1 << bw) - 1) << (y * (bw + 1))
+        for pos in occ:
+            free &= ~self._bit(bw, pos)
+        return free
 
     @staticmethod
-    def _bounded_reach(bw, bh, occ, pos, limit=250):
-        """
-        BFS from pos, stopping after `limit` cells found.
-        Returns (cells_found, open_edges) -- fast proxy for Voronoi territory.
-        """
-        visited = {pos}
-        q       = deque([pos])
-        edges   = 0
-        while q and len(visited) < limit:
-            x, y = q.popleft()
-            for dx, dy in NBRS:
-                nx, ny = x + dx, y + dy
-                nb     = (nx, ny)
-                if not (0 <= nx < bw and 0 <= ny < bh) or nb in occ:
-                    continue
-                edges += 1
-                if nb not in visited:
-                    visited.add(nb)
-                    q.append(nb)
-        return len(visited), edges
+    def _step(cell, d, row):
+        if d == UP:
+            return cell >> row
+        if d == DOWN:
+            return cell << row
+        return cell >> 1 if d == LEFT else cell << 1
+
+    @staticmethod
+    def _flood(free, start, row):
+        """All free cells connected to start, as bits."""
+        room = edge = start
+        while edge:
+            edge  = (edge << 1 | edge >> 1 | edge << row | edge >> row) & free & ~room
+            room |= edge
+        return room
 
     # ------------------------------------------------------------------
     # Position evaluation  (called at minimax leaves)
     # ------------------------------------------------------------------
 
-    def _evaluate(self, bw, bh, occ, p_pos, o_pos):
+    def _evaluate(self, free, me, foe, foe_dir, mates, row):
         """
-        Score from the AI (opponent) perspective -- higher = better for AI.
+        Score for the enemy at `me` against the player at `foe`, in cells.
 
-        Uses a bounded BFS (up to 80 cells each) to approximate the Voronoi
-        territory difference.  Fast enough for minimax leaves while still
-        driving the AI to aggressively cut off the player's reachable space.
+        All cycles spread out at the same time, and a cell belongs to whoever gets
+        there first.  Cells reached at the same moment belong to nobody.
         """
-        bfs_occ   = occ - {p_pos, o_pos}
-        o_n, o_e  = self._bounded_reach(bw, bh, bfs_occ, o_pos)
-        p_n, p_e  = self._bounded_reach(bw, bh, bfs_occ, p_pos)
-        return int(((o_n - p_n) * self.K1 + (o_e - p_e) * self.K2) * 1000)
+        my_cells = foe_cells = 0
+        a, b, c  = me, foe, mates
+        for _ in range(self.REACH):
+            if not (a or b):
+                break
+            na = (a << 1 | a >> 1 | a << row | a >> row) & free
+            nb = (b << 1 | b >> 1 | b << row | b >> row) & free
+            nc = (c << 1 | c >> 1 | c << row | c >> row) & free
+            free &= ~(na | nb | nc)
+            a = na & ~nb
+            b = nb & ~(na | nc)
+            c = nc & ~nb
+            my_cells  += a.bit_count()
+            foe_cells += b.bit_count()
+
+        # Aim further ahead of the player the further away they are
+        my_y,  my_x  = divmod(me.bit_length() - 1, row)
+        foe_y, foe_x = divmod(foe.bit_length() - 1, row)
+        lead   = (abs(my_x - foe_x) + abs(my_y - foe_y)) // 2
+        dx, dy = DELTA[foe_dir]
+        gap    = abs(my_x - foe_x - dx * lead) + abs(my_y - foe_y - dy * lead)
+
+        return my_cells - self.HUNT * foe_cells - self.PURSUIT * gap
 
     # ------------------------------------------------------------------
-    # Minimax with alpha-beta pruning  (clean 1v1, no ad-hoc bonuses)
+    # Minimax with alpha-beta pruning
     # ------------------------------------------------------------------
 
-    def _minimax(self, bw, bh, occ, p_pos, p_dir, o_pos, o_dir,
-                 depth, maximizing, alpha=float('-inf'), beta=float('inf')):
+    def _minimax(self, free, me, foe, foe_dir, mates, row,
+                 depth, my_turn, alpha=float('-inf'), beta=float('inf')):
         if depth == 0:
-            return self._evaluate(bw, bh, occ, p_pos, o_pos)
+            return self._evaluate(free, me, foe, foe_dir, mates, row)
+        if time.perf_counter() > self.deadline:
+            raise OutOfTime
 
-        if maximizing:          # AI's turn
-            best = float('-inf')
+        # Out of moves: the later that happens, the better for whoever it happens to
+        if my_turn:
+            best = -self.CRASH - depth
             for d in (UP, DOWN, LEFT, RIGHT):
-                if d == OPPOSITE[o_dir]:
-                    continue
-                np_ = self._sim(o_pos, d)
-                s   = (self._minimax(bw, bh, occ | {np_},
-                                     p_pos, p_dir, np_, d,
-                                     depth - 1, False, alpha, beta)
-                       if self._valid(bw, bh, occ, np_) else -10000)
-                best  = max(best, s)
-                alpha = max(alpha, s)
-                if beta <= alpha:
-                    break
-            return best
-
-        else:                   # Player's turn
-            best = float('inf')
+                cell = self._step(me, d, row) & free
+                if cell:
+                    best  = max(best, self._minimax(free ^ cell, cell, foe, foe_dir, mates, row,
+                                                    depth - 1, False, alpha, beta))
+                    alpha = max(alpha, best)
+                    if beta <= alpha:
+                        break
+        else:
+            best = self.CRASH + depth
             for d in (UP, DOWN, LEFT, RIGHT):
-                if d == OPPOSITE[p_dir]:
-                    continue
-                np_ = self._sim(p_pos, d)
-                s   = (self._minimax(bw, bh, occ | {np_},
-                                     np_, d, o_pos, o_dir,
-                                     depth - 1, True, alpha, beta)
-                       if self._valid(bw, bh, occ, np_) else 10000)
-                best = min(best, s)
-                beta = min(beta, s)
-                if beta <= alpha:
-                    break
-            return best
+                cell = self._step(foe, d, row) & free
+                if cell:
+                    best = min(best, self._minimax(free ^ cell, me, cell, d, mates, row,
+                                                   depth - 1, True, alpha, beta))
+                    beta = min(beta, best)
+                    if beta <= alpha:
+                        break
+        return best
 
     # ------------------------------------------------------------------
-    # Endgame: iterative-deepening greedy search
+    # Endgame: greedy search
     # ------------------------------------------------------------------
 
     def _greedy_fill_count(self, bw, bh, occ_in, pos, direction):
@@ -595,123 +308,136 @@ class LightCycleAI:
 
     def _endgame_search(self, bw, bh, occ, my_pos, my_dir):
         """
-        Iterative-deepening search for the endgame (players separated).
+        Fill as much space as possible once walled off from the player.
 
-        Exhaustively expands the move tree to self.endgame_depth, then runs
-        _greedy_fill_count at each leaf to 'prime' the evaluator.  Whichever
-        opening move leads to the best-primed greedy completion wins.
+        Moves are ranked by the size of the room they lead to, then by how many
+        walls they hug.  As the room shrinks, a search with _greedy_fill_count at
+        its leaves takes over, as deep as endgame_work allows: searching a big
+        room to full depth takes over a second and freezes the game.
 
         Returns the direction maximising reachable squares.
         """
+        free  = self._free_cells(bw, bh, occ)
+        moves = []
+        for d in self._valid_dirs(my_pos, my_dir, bw, bh, occ):
+            np_   = self._sim(my_pos, d)
+            room  = self._flood(free, self._bit(bw, np_), bw + 1).bit_count()
+            walls = 4 - self._open_nbrs(bw, bh, occ, *np_)
+            moves.append(((room, walls, d == my_dir), d, np_))
+
+        if not moves:
+            return my_dir
+
+        moves.sort(reverse=True)
+        size  = moves[0][0][0]
+        depth = 0
+        while depth < self.endgame_depth and size * 3 ** (depth + 1) <= self.endgame_work:
+            depth += 1
+        if depth == 0:
+            return moves[0][1]
+
         def dfs(pos, d, cur_occ, depth):
             if depth == 0:
                 return self._greedy_fill_count(bw, bh, cur_occ, pos, d)
-            best = -1
-            for nd in (UP, DOWN, LEFT, RIGHT):
-                if nd == OPPOSITE[d]:
-                    continue
-                np_ = self._sim(pos, nd)
-                if not self._valid(bw, bh, cur_occ, np_):
-                    continue
-                s = dfs(np_, nd, cur_occ | {np_}, depth - 1)
-                if s > best:
-                    best = s
-            return max(best, 0)
+            best = 0
+            for nd in self._valid_dirs(pos, d, bw, bh, cur_occ):
+                np_  = self._sim(pos, nd)
+                best = max(best, 1 + dfs(np_, nd, cur_occ | {np_}, depth - 1))
+            return best
 
-        best_dir   = my_dir
-        best_score = -1
-        for d in (UP, DOWN, LEFT, RIGHT):
-            if d == OPPOSITE[my_dir]:
-                continue
-            np_ = self._sim(my_pos, d)
-            if not self._valid(bw, bh, occ, np_):
-                continue
-            s = dfs(np_, d, occ | {np_}, self.endgame_depth - 1)
-            if s > best_score:
-                best_score = s
-                best_dir   = d
-        return best_dir
+        # max() keeps the first of equal scores, which is the best ranked move
+        return max(moves, key=lambda m: dfs(m[2], m[1], occ | {m[2]}, depth - 1))[1]
 
     # ------------------------------------------------------------------
     # Main move selection
     # ------------------------------------------------------------------
 
-    def choose_direction(self, opponent, player, bw, bh, occ):
+    def choose_direction(self, opponent, player, bw, bh, occ, mates=()):
         """
-        Select the AI's next direction.
+        Select the AI's next direction.  mates are the other enemies' positions.
 
         Pipeline:
-          1. Occasional deliberate mistake (difficulty scaling).
-          2. Endgame (separated): iterative-deepening greedy search.
-          3. Mid-game: compute Voronoi + APs once at root, then score each
-             candidate move with the chamber-tree heuristic, combined with
-             a minimax look-ahead using simple Voronoi at leaves.
+          1. Now and then a lapse: ride on for a few ticks (difficulty scaling).
+          2. Endgame (separated): greedy space-filling search.
+          3. Otherwise: minimax look-ahead to box the player in.
         """
-        p_pos = (player.x,   player.y)
-        o_pos = (opponent.x, opponent.y)
+        my_pos = (opponent.x, opponent.y)
+        my_dir = opponent.direction
+        moves  = self._valid_dirs(my_pos, my_dir, bw, bh, occ)
+        if not moves:
+            return my_dir
 
-        # Occasional deliberate mistake
-        if random.random() < self.mistake_chance:
-            vd = self._valid_dirs(o_pos, opponent.direction, bw, bh, occ)
-            return random.choice(vd) if vd else opponent.direction
+        # A lapse gives the player an opening, but never rides into a wall
+        if opponent.lapse == 0 and random.random() < self.mistake_chance:
+            opponent.lapse = LAPSE_TICKS
+        if opponent.lapse > 0:
+            opponent.lapse -= 1
+            if my_dir in moves:
+                return my_dir
 
-        # Treat head positions as accessible for BFS analysis
-        bfs_occ = occ - {p_pos, o_pos}
+        start = time.perf_counter()
+        row  = bw + 1
+        free = self._free_cells(bw, bh, occ)
+        me   = self._bit(bw, my_pos)
+        foe  = self._bit(bw, (player.x, player.y))
 
-        # Endgame: players are in separate components
-        if self._separated(bw, bh, bfs_occ, p_pos, o_pos):
-            return self._endgame_search(bw, bh, occ, o_pos, opponent.direction)
+        # Endgame: no way left to reach the player
+        if not self._flood(free | foe, me, row) & foe:
+            return self._endgame_search(bw, bh, occ, my_pos, my_dir)
 
-        # Mid-game: compute shared context once at root
-        territories, _, _, _, _ = self._voronoi(bw, bh, bfs_occ, p_pos, o_pos)
-        aps = self._articulation_points(bw, bh, bfs_occ)
+        mate_cells = 0
+        for pos in mates:
+            mate_cells |= self._bit(bw, pos)
 
-        # Flip label perspective for evaluating the player's chamber tree
-        flip = {
-            pos: ('player'   if t == 'opponent' else
-                  'opponent' if t == 'player'   else t)
-            for pos, t in territories.items()
-        }
+        moves.sort(key=lambda d: d != my_dir)       # straight on wins ties
+        self.deadline = float('inf')                # the first pass always finishes
 
-        best_dir   = opponent.direction
-        best_score = float('-inf')
-
-        for d in (UP, DOWN, LEFT, RIGHT):
-            if d == OPPOSITE[opponent.direction]:
-                continue
-            np_ = self._sim(o_pos, d)
-            if not self._valid(bw, bh, occ, np_):
-                continue
-
-            new_occ = occ | {np_}
-            new_bfs = new_occ - {np_, p_pos}
-
-            # Chamber-tree score at this candidate move (computed once, at root)
-            o_n, o_e = self._max_articulated_space(bw, bh, new_bfs, territories, np_,    aps)
-            p_n, p_e = self._max_articulated_space(bw, bh, new_bfs, flip,        p_pos,  aps)
-            chamber_score = int(((o_n - p_n) * self.K1 + (o_e - p_e) * self.K2) * 1000)
-
-            # Minimax look-ahead with Voronoi at leaves
-            mm_score = self._minimax(
-                bw, bh, new_occ,
-                p_pos, player.direction,
-                np_,   d,
-                self.search_depth - 1, False)
-
-            total = chamber_score * 2 + mm_score
-            if total > best_score:
-                best_score = total
-                best_dir   = d
+        for depth in range(2, self.search_depth + 1, 2):
+            try:
+                best_dir, best_score = self._best_move(free, me, my_dir, moves, foe, player.direction,
+                                                       mate_cells, row, depth)
+            except OutOfTime:
+                break
+            if len(moves) == 1 or abs(best_score) > self.CRASH / 2:
+                break                               # no choice, or the round is decided
+            moves.sort(key=lambda d: d != best_dir)  # best first cuts the next pass short
+            self.deadline = start + self.think_time
 
         return best_dir
 
+    def _best_move(self, free, me, my_dir, moves, foe, foe_dir, mates, row, depth):
+        """Look `depth` moves ahead (both sides counted).  Returns (direction, score)."""
+        foe_next   = (foe << 1 | foe >> 1 | foe << row | foe >> row) & free
+        best_dir   = moves[0]
+        best_score = float('-inf')
+
+        for d in moves:
+            cell  = self._step(me, d, row)
+            cost  = 0 if d == my_dir else self.TURN
+            score = self._minimax(free ^ cell, cell, foe, foe_dir, mates, row,
+                                  depth - 1, False, alpha=best_score + cost) - cost
+            # The player can enter this cell too: at best that's a draw
+            if cell & foe_next:
+                score = min(score, 0)
+            if score > best_score:
+                best_score = score
+                best_dir   = d
+
+        return best_dir, best_score
+
 
 # ----------------------------------------------------------------------------------------------------------------------
-# LightCycleGame  --  1v1 Qt window
+# LightCycleGame  --  Qt window
 # ----------------------------------------------------------------------------------------------------------------------
 
 class LightCycleGame(QMainWindow):
-    """Main game window for 1v1 Light Cycle."""
+    """
+    Main game window, following the light cycle stage of the 1982 Tron arcade game.
+
+    Everyone moves at the same moment.  A crashed enemy disappears along with its
+    trail, clearing every enemy starts the next level with one more (up to three),
+    and crashing costs a life.
+    """
 
     def __init__(self, main_window, parent=None):
         super().__init__()
@@ -730,11 +456,18 @@ class LightCycleGame(QMainWindow):
         self.difficulty = "Medium"
 
         self.player       = None
-        self.opponent     = None
+        self.opponents    = []
         self.ai           = None
         self.game_started = False
         self.title_timer  = 0
         self.obstacles    = set()
+
+        self.level       = 1
+        self.lives       = START_LIVES
+        self.round_delay = 0         # ticks left before the next round starts
+        self.turns       = deque()   # turns pressed but not made yet
+        self.braking     = False     # Space is held
+        self.coasting    = False     # the player sat out the last tick (braking)
 
     # ------------------------------------------------------------------
     # Setup
@@ -748,18 +481,23 @@ class LightCycleGame(QMainWindow):
         except TypeError:
             pass
 
-        self.difficulty = "Hard"
-        self.game_speed = {"Easy": 120, "Medium": 80, "Hard": 55, "Insane": 80}[self.difficulty]
+        self.difficulty = "Insane"
+        self.game_speed = {"Easy": 120, "Medium": 80, "Hard": 55, "Insane": 55}[self.difficulty]
 
         msg = (
-            f"Welcome to Light Cycle -- {self.difficulty} Mode! (1v1)\n\n"
+            "Welcome to Light Cycle!\n\n"
             "Rules:\n"
-            "  - WASD to steer your cycle (gold)\n"
-            "  - Avoid walls, your trail, and the opponent's trail (red)\n"
-            "  - Last cycle standing wins!\n\n"
+            "  - WASD to steer your cycle (gold), hold Space to slow down\n"
+            "  - Avoid walls, your trail, and enemy trails (red)\n"
+            "  - Enemies vanish with their trails when they crash\n"
+            "  - Clear them all to reach the next level, with up to three enemies\n"
+            f"  - You have {START_LIVES} lives\n\n"
             "Click OK to start."
         )
         if QMessageBox.information(self, "Light Cycle", msg, QMessageBox.Ok) == QMessageBox.Ok:
+            self.level   = 1
+            self.lives   = START_LIVES
+            self.braking = False
             self.init_game()
             self.init_ui()
             self.timer.timeout.connect(self.update_game)
@@ -772,19 +510,36 @@ class LightCycleGame(QMainWindow):
         h = self.board_height * self.cell_size
         self.resize(w, h)
         self.setFixedSize(w, h)
-        self.setWindowTitle(self.title)
+        self.update_title()
         self.show()
 
+    def update_title(self):
+        self.setWindowTitle(f"{self.title} | Level {self.level} | Lives {self.lives}")
+
     def init_game(self):
+        """Set up a round on the current level."""
         self.game_started = False
 
-        # Both start at mid-height, ~50 cells apart, heading at each other
-        mid_y = self.board_height // 2
-        self.player   = LightCycle(10,                    mid_y, RIGHT, PLAYER_COLOR)
-        self.opponent = LightCycle(self.board_width - 11, mid_y, LEFT,  OPPONENT_COLOR)
-        self.ai       = LightCycleAI(self.difficulty)
+        # The player faces a column of evenly spaced enemies, ~60 cells away
+        enemies     = min(self.level, MAX_ENEMIES)
+        self.player = LightCycle(10, self.board_height // 2, RIGHT, PLAYER_COLOR)
+        self.opponents = [
+            LightCycle(self.board_width - 11, self.board_height * (i + 1) // (enemies + 1),
+                       LEFT, OPPONENT_COLOR)
+            for i in range(enemies)
+        ]
+        self.ai = LightCycleAI(self.difficulty, enemies)
 
-        # Clean 1v1 -- no random obstacles; pure strategy
+        # Any lapses are most common on level 1 and fade level by level
+        self.ai.mistake_chance = max(self.ai.mistake_chance,
+                                     LAPSE_CHANCE - LAPSE_DROP * (self.level - 1))
+
+        self.turns.clear()
+        self.coasting    = False
+        self.round_delay = 0
+        self.update_title()
+
+        # No random obstacles; pure strategy
         self.obstacles = set()
 
         self.game_started = True
@@ -795,14 +550,25 @@ class LightCycleGame(QMainWindow):
     # ------------------------------------------------------------------
 
     def keyPressEvent(self, event):
+        if event.isAutoRepeat():
+            return
+        if event.key() == Qt.Key_Space:
+            self.braking = True
+            return
         if not self.game_started or not self.player.alive:
             return
         key_map = {Qt.Key_W: UP, Qt.Key_S: DOWN, Qt.Key_A: LEFT, Qt.Key_D: RIGHT}
         if event.key() in key_map:
-            self.player.turn(key_map[event.key()])
+            # Queued and made one per move, so two quick presses make a tight
+            # U-turn instead of reversing into the trail
+            new  = key_map[event.key()]
+            last = self.turns[-1] if self.turns else self.player.direction
+            if new not in (last, OPPOSITE[last]) and len(self.turns) < MAX_QUEUED:
+                self.turns.append(new)
 
     def keyReleaseEvent(self, event):
-        pass
+        if event.key() == Qt.Key_Space and not event.isAutoRepeat():
+            self.braking = False
 
     # ------------------------------------------------------------------
     # Rendering
@@ -835,8 +601,8 @@ class LightCycleGame(QMainWindow):
 
         if self.player:
             draw_cycle(self.player,   (255, 0, 255, 100))
-        if self.opponent:
-            draw_cycle(self.opponent, (0, 255, 255, 100))
+        for opponent in self.opponents:
+            draw_cycle(opponent, (0, 255, 255, 100))
 
         # Obstacles
         painter.setBrush(QBrush(QColor(128, 128, 128)))
@@ -879,35 +645,66 @@ class LightCycleGame(QMainWindow):
             self.update()
             return
 
-        # Move player
-        self.player.move()
-
-        # Occupied set for AI: all trail cells + obstacles
-        occ = set(self.player.trail) | set(self.opponent.trail) | self.obstacles
-
-        # AI picks a direction and moves
-        best_dir = self.ai.choose_direction(
-            self.opponent, self.player,
-            self.board_width, self.board_height, occ)
-        self.opponent.turn(best_dir)
-        self.opponent.move()
-
-        # Collision checks
-        p_crashed = self.player.check_collision(
-            self.board_width, self.board_height,
-            set(self.opponent.trail), self.obstacles)
-        o_crashed = self.opponent.check_collision(
-            self.board_width, self.board_height,
-            set(self.player.trail), self.obstacles)
-
-        if p_crashed and o_crashed:
-            self.game_over("Both crashed -- it's a draw!")
-        elif p_crashed:
-            self.game_over("You crashed!  Opponent wins.")
-        elif o_crashed:
-            self.game_over("Opponent crashed!  You win!")
-        else:
+        # Leave the finished round on screen for a moment, then start the next
+        if self.round_delay > 0:
+            self.round_delay -= 1
+            if self.round_delay == 0:
+                self.init_game()
             self.update()
+            return
+
+        enemies = [o for o in self.opponents if o.alive]
+        cycles  = [self.player] + enemies
+
+        # Enemies all decide from the same board, before anyone moves
+        occ = self.obstacles.union(*(c.trail for c in cycles))
+        for enemy in enemies:
+            mates = [(e.x, e.y) for e in enemies if e is not enemy]
+            enemy.turn(self.ai.choose_direction(
+                enemy, self.player, self.board_width, self.board_height, occ, mates))
+
+        # Braking halves the player's speed: they sit out every other tick
+        self.coasting = self.braking and not self.coasting
+        if self.coasting:
+            movers = enemies
+        else:
+            movers = cycles
+            if self.turns:
+                self.player.turn(self.turns.popleft())
+
+        for cycle in movers:
+            cycle.move()
+
+        # Only a cycle that moved can crash, and all crashes count at once
+        for cycle in movers:
+            others = set().union(*(c.trail for c in cycles if c is not cycle))
+            cycle.check_collision(self.board_width, self.board_height, others, self.obstacles)
+
+        for enemy in enemies:
+            if not enemy.alive:
+                enemy.trail = []
+
+        self.finish_round()
+        self.update()
+
+    def finish_round(self):
+        """Work out whether the round is over, and what comes next."""
+        enemies_left = any(o.alive for o in self.opponents)
+        if self.player.alive and enemies_left:
+            return
+
+        if self.player.alive:
+            self.level += 1
+        elif enemies_left:
+            self.lives -= 1
+            self.update_title()
+            if self.lives == 0:
+                self.update()
+                self.game_over(f"You crashed! You reached level {self.level}.")
+                return
+        # Otherwise the player went down with the last enemy: a draw, play it again
+
+        self.round_delay = ROUND_DELAY
 
     # ------------------------------------------------------------------
     # Game over / cleanup
@@ -933,7 +730,7 @@ class LightCycleGame(QMainWindow):
         except TypeError:
             pass
         self.player       = None
-        self.opponent     = None
+        self.opponents    = []
         self.ai           = None
         self.game_started = False
         self.close()
