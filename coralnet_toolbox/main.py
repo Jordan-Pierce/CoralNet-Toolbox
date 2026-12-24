@@ -1,9 +1,11 @@
+import gc
 import os
 import sys
 import traceback
 import warnings
 
-from PyQt5.QtCore import Qt, QCoreApplication, QTimer
+from PyQt5 import sip
+from PyQt5.QtCore import Qt, QCoreApplication, QObject, QThread, QTimer
 from PyQt5.QtWidgets import QApplication
 
 from coralnet_toolbox.QtMainWindow import MainWindow
@@ -21,7 +23,30 @@ from coralnet_toolbox import __version__
 # ----------------------------------------------------------------------------------------------------------------------
 # Application
 # ----------------------------------------------------------------------------------------------------------------------
-    
+
+
+def delete_qobjects(app):
+    """Delete the QObjects Python still owns, before PyQt does it on the way out.
+
+    When the application is destroyed, PyQt deletes them (thousands of
+    annotations and rasters) while walking sip's table of wrappers. Each
+    deletion sends events to our event filters, which adds wrappers to that
+    same table; when that makes sip reallocate it, the walk goes on reading the
+    freed one and the process dies with an access violation. Deleting them from
+    a list first leaves that walk with nothing to do.
+
+    Args:
+        app (QApplication): Left alone, along with threads that are still running.
+    """
+    # type(), because isinstance() runs code on proxies and lazy modules
+    leftovers = [obj for obj in gc.get_objects()
+                 if issubclass(type(obj), QObject) and obj is not app and sip.ispyowned(obj)]
+    for obj in leftovers:
+        # Checked one at a time: deleting a parent deletes its children
+        if sip.isdeleted(obj) or (isinstance(obj, QThread) and obj.isRunning()):
+            continue
+        sip.delete(obj)
+
 
 def run():
     main_window = None
@@ -84,6 +109,11 @@ def run():
             
         # Exit with error code
         sys.exit(1)
+
+    finally:
+        # closeEvent and aboutToQuit have run by now; atexit handlers run after this
+        if app is not None:
+            delete_qobjects(app)
 
 
 if __name__ == '__main__':
