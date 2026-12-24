@@ -323,7 +323,7 @@ class Base(QDialog):
         
         info_label = QLabel("When a custom model is selected, it will be used instead of the standard models above.")
         info_label.setWordWrap(True)
-        info_label.setStyleSheet("color: gray; font-size: 10px;")
+        info_label.setObjectName("noteLabel")
         custom_layout.addRow("", info_label)
         
         tab_widget.addTab(custom_tab, "Custom Model")

@@ -108,7 +108,11 @@ _SCALEABLE_QSS_PROPERTIES = {
     "text-indent",
 }
 
-_QSS_DECLARATION_PATTERN = re.compile(r"^(\s*)([A-Za-z-]+)\s*:\s*(.+);\s*$")
+# One "property: value" pair, wherever it sits: inline styles put several on a line.
+# The lookbehind keeps "spacing" from matching inside "letter-spacing".
+_QSS_DECLARATION_PATTERN = re.compile(
+    r"(?<![\w-])(" + "|".join(sorted(_SCALEABLE_QSS_PROPERTIES, key=len, reverse=True)) + r")(\s*:\s*)([^;{}]+)",
+    re.IGNORECASE)
 _QSS_LENGTH_PATTERN = re.compile(r"(-?\d+(?:\.\d+)?)px")
 
 
@@ -116,8 +120,17 @@ def _clamp_scale_factor(scale_factor: float) -> float:
     return max(SCALE_MIN, min(SCALE_MAX, float(scale_factor)))
 
 
-def _format_scaled_px(value: float) -> str:
-    return f"{max(1, int(math.floor(value + 0.5)))}px"
+def _format_scaled_px(length: float, factor: float, round_down: bool = False) -> str:
+    """Scale one length, keeping its sign and keeping zero at zero.
+
+    Only a length that was already non-zero is held to at least 1px. Negative
+    ones matter: the slider handle hangs outside its groove on a -5px margin,
+    and is squashed into the groove if that comes out positive.
+    """
+    if not length:
+        return "0px"
+    magnitude = max(1, int(math.floor(abs(length) * factor + (0.0 if round_down else 0.5))))
+    return f"{-magnitude if length < 0 else magnitude}px"
 
 
 def get_scale_mode() -> str:
@@ -211,25 +224,18 @@ def scale_qss(qss: str, scale_factor: float | None = None) -> str:
     if factor == 1.0:
         return qss
 
-    scaled_lines: list[str] = []
-    for line in qss.splitlines():
-        match = _QSS_DECLARATION_PATTERN.match(line)
-        if not match:
-            scaled_lines.append(line)
-            continue
-
-        indent, property_name, value = match.groups()
-        if property_name.lower() not in _SCALEABLE_QSS_PROPERTIES:
-            scaled_lines.append(line)
-            continue
-
+    def scale_declaration(match: re.Match) -> str:
+        property_name, separator, value = match.groups()
+        # Qt draws square corners once two radii add up to more than the side,
+        # so a radius of half the side (the slider handle) must not round up.
+        round_down = property_name.lower() == "border-radius"
         scaled_value = _QSS_LENGTH_PATTERN.sub(
-            lambda value_match: _format_scaled_px(float(value_match.group(1)) * factor),
+            lambda length: _format_scaled_px(float(length.group(1)), factor, round_down),
             value,
         )
-        scaled_lines.append(f"{indent}{property_name}: {scaled_value};")
+        return f"{property_name}{separator}{scaled_value}"
 
-    return "\n".join(scaled_lines)
+    return _QSS_DECLARATION_PATTERN.sub(scale_declaration, qss)
 
 
 # ─────────────────────────────────────────────────────────────────────────── #
@@ -365,6 +371,11 @@ QPushButton#resetBtn:hover {
 }
 
 /* ── Sliders ────────────────────────────────────────────────── */
+/* Qt sizes a slider without looking at the handle rule below, so without a
+   height of its own the handle is clipped top and bottom at larger scales. */
+QSlider:horizontal {
+    min-height: 15px;
+}
 QSlider::groove:horizontal {
     height: 4px;
     background: #252a3d;
@@ -484,6 +495,10 @@ QLabel#statusLabel {
     font-size: 10px;
     color: #556080;
     font-style: italic;
+}
+QLabel#noteLabel {
+    color: gray;
+    font-size: 10px;
 }
 QLabel#helpText {
     color: #6070a0;

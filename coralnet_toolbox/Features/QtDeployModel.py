@@ -101,7 +101,7 @@ class FeaturesDeployModelDialog(QDialog):
 
         dense_note = QLabel("DINO ViT backbones only (DINOv2, DINOv2+reg, DINOv3 ViT).")
         dense_note.setWordWrap(True)
-        dense_note.setStyleSheet("color: gray; font-size: 10px;")
+        dense_note.setObjectName("noteLabel")
         model_layout.addRow("", dense_note)
 
         model_group.setLayout(model_layout)
