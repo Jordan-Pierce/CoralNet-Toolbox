@@ -113,14 +113,10 @@ TASK_SHAPE_NAMES = {
 
 SUPPORTED_TASKS = tuple(TASK_ANNOTATION_TYPES)
 
-# Boxes that go through augmentation with an image without being annotations, so
-# they are moved and flipped like any other box, and the class each kind travels
-# under. SplitCarried takes them out again before a batch is built: nothing ever
-# trains on these classes.
-CARRIED_CLASSES = {
-    'rejected': -1,  # predictions a person deleted; these spots stay background
-    'ignored': -2,  # regions PU training leaves out for RT-DETR; see PUDetection
-}
+# The class PU training's regions travel under while an image is augmented, so they
+# are moved and flipped like any other box (see PUDetection). SplitIgnored takes them
+# out again before a batch is built: nothing ever trains on this class.
+IGNORED_CLASS = -1
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -241,48 +237,45 @@ def group_images_by_split(image_paths, train_ratio, val_ratio, overrides=None):
 # ----------------------------------------------------------------------------------------------------------------------
 
 
-class SplitCarried:
-    """Transform: move the carried boxes out of an augmented sample's objects.
+class SplitIgnored:
+    """Transform: move PU training's regions out of an augmented sample's objects.
 
-    Each kind ends up under its own name ('rejected', 'ignored') as normalized
-    xyxy boxes, one tensor per image, which is where PUDetection looks for them.
-    Runs after the augmentations and before the sample is formatted, so everything
-    later sees the user's own annotations and nothing else.
+    They end up under 'ignored' as normalized xyxy boxes, one tensor per image, which
+    is where PUDetection looks for them. Runs after the augmentations and before the
+    sample is formatted, so everything later sees the user's own annotations and
+    nothing else.
     """
 
     def __call__(self, labels):
         instances = labels["instances"]
-        classes = labels["cls"].reshape(-1)
+        ignored = labels["cls"].reshape(-1) == IGNORED_CLASS
         height, width = labels["img"].shape[:2]
 
-        for name, carried_class in CARRIED_CLASSES.items():
-            boxes = instances[classes == carried_class]
-            boxes.convert_bbox("xyxy")
-            boxes.normalize(width, height)
-            labels[name] = torch.from_numpy(boxes.bboxes.astype(np.float32)).reshape(-1, 4)
+        boxes = instances[ignored]
+        boxes.convert_bbox("xyxy")
+        boxes.normalize(width, height)
+        labels["ignored"] = torch.from_numpy(boxes.bboxes.astype(np.float32)).reshape(-1, 4)
 
-        real = ~np.isin(classes, list(CARRIED_CLASSES.values()))
-        labels["instances"] = instances[real]
-        labels["cls"] = labels["cls"][real]
+        labels["instances"] = instances[~ignored]
+        labels["cls"] = labels["cls"][~ignored]
         return labels
 
 
 class CarriedBoxes:
-    """Dataset mixin: takes a label's carried boxes through augmentation.
+    """Dataset mixin: takes a label's 'ignored' boxes through augmentation.
 
-    A label dict may hold any of CARRIED_CLASSES as normalized xywh boxes. Put in
-    front of an Ultralytics dataset.
+    They are normalized xywh, put there by PUDetection. Goes in front of an
+    Ultralytics dataset.
     """
 
     def update_labels_info(self, label):
-        """Send an image's carried boxes through augmentation with its objects."""
-        for name, carried_class in CARRIED_CLASSES.items():
-            carried = label.pop(name, None)
-            if carried is None:
-                continue
+        """Send an image's ignored boxes through augmentation with its objects."""
+        label.pop("rejected", None)  # only for PUDetection, before training
+        carried = label.pop("ignored", None)
+        if carried is not None:
             label["bboxes"] = np.concatenate([label["bboxes"], carried])
             label["cls"] = np.concatenate([
-                label["cls"], np.full((len(carried), 1), carried_class, dtype=label["cls"].dtype)])
+                label["cls"], np.full((len(carried), 1), IGNORED_CLASS, dtype=label["cls"].dtype)])
             if self.carry_outlines:
                 # A sample with outlines is warped by them, and needs one per box.
                 x, y, w, h = (carried[:, i:i + 1] for i in range(4))
@@ -298,10 +291,18 @@ class CarriedBoxes:
         # annotations of its own still has to match the ones it is joined to.
         self.carry_outlines = self.use_segments or any(len(label.get("segments", ())) for label in self.labels)
         transforms = super().build_transforms(hyp)
-        if any(name in label for label in self.labels for name in CARRIED_CLASSES):
+        if any("ignored" in label for label in self.labels):
             # Just before the last one, which formats the sample for the batch.
-            transforms.insert(len(transforms.transforms) - 1, SplitCarried())
+            transforms.insert(len(transforms.transforms) - 1, SplitIgnored())
         return transforms
+
+
+class CarryingYOLODataset(CarriedBoxes, YOLODataset):
+    """Ultralytics' dataset over an exported folder, able to carry boxes."""
+
+
+class CarryingWeightedDataset(CarriedBoxes, WeightedInstanceDataset):
+    """The same with weighted sampling."""
 
 
 class InMemoryRecords(CarriedBoxes):
@@ -412,6 +413,19 @@ else:
         probabilities from them, and its super() call lands on RTDETRDataset
         rather than on YOLODataset, so RT-DETR's own setup still runs.
         """
+
+
+def carrying_dataset(dataset):
+    """The dataset class that does what `dataset` does and can also carry boxes.
+
+    Classes of this module rather than ones made on the spot, because a dataloader
+    worker has to be able to import them.
+    """
+    if issubclass(dataset, CarriedBoxes):
+        return dataset
+    if RTDETRDataset is not None and issubclass(dataset, RTDETRDataset):
+        return CarryingRTDETRDataset
+    return CarryingWeightedDataset if issubclass(dataset, WeightedInstanceDataset) else CarryingYOLODataset
 
 
 def rtdetr_in_place_supported():

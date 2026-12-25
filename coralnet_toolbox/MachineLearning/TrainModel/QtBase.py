@@ -43,7 +43,7 @@ from coralnet_toolbox.pyspacer import (CORALNET_WEIGHTS_NAME, convert_coralnet_w
 
 from coralnet_toolbox.MachineLearning.PUDetection import (
     IGNORE_CONF, IGNORE_CONF_MAX, IGNORE_CONF_MIN, PU_MODELS_NOTE, PU_THRESHOLD_NOTE,
-    PU_TRAINERS, PURTDETRTrainer, install_union_stopping, pu_can_start_from, pu_close_mosaic,
+    PU_TRAINERS, install_union_stopping, pu_can_start_from,
     pu_trainer_for, pu_unavailable_tooltip, supports_pu, _has_rtdetr_head)
 
 from coralnet_toolbox.Icons import get_window_icon
@@ -515,7 +515,7 @@ class TrainModelWorker(QThread):
         return temp_path
 
     def setup_pu_training(self):
-        """Pick the PU trainer, check the model can run PU, and clear mosaic.
+        """Pick the PU trainer and check the model can run PU.
 
         Raising rather than quietly training without PU: the flag says the
         dataset is only partly labeled, and a run that silently trained it as
@@ -526,12 +526,6 @@ class TrainModelWorker(QThread):
         segmentation. ``supports_pu`` below answers a different question, about
         the head, and a Segment head passes it, so the task check is not
         redundant with it.
-
-        `close_mosaic` is forced because it is not a preference here -- the EMA
-        teacher scores 4-image collages badly, and its regions are exactly what
-        the ignore band acts on. An explicit close_mosaic (a custom parameter,
-        or an imported args.yaml) is left alone. So is RT-DETR's: its regions are
-        found before training, on whole images.
         """
         if not self.pu_dataset:
             return
@@ -547,16 +541,8 @@ class TrainModelWorker(QThread):
             raise ValueError(f"PU Dataset training cannot run on "
                              f"{os.path.basename(str(self.model_path))}: {reason}")
 
-        if self.pu_trainer is not PURTDETRTrainer and 'close_mosaic' not in self.params:
-            epochs = int(self.params.get('epochs', 100))
-            dino = bool(dino_freeze_list(self.model.model))
-            self.params['close_mosaic'] = pu_close_mosaic(epochs, dino)
-            print(f"PU: mosaic disabled from epoch "
-                  f"{epochs - self.params['close_mosaic'] + 1} on, so the teacher "
-                  f"never scores a collage.")
-
     def _pu_progress(self, done, total):
-        """Say how far RT-DETR's search for unlabeled objects is; False once stopped."""
+        """Say how far the search for unlabeled objects is; False once stopped."""
         self.training_status.emit(f"PU: looking for unlabeled objects, {done} of {total} images...")
         return not self._stop_requested
 
@@ -1047,21 +1033,17 @@ class Base(QDialog):
             f"Set True if this dataset is positive-unlabeled: you {drew} what you\n"
             "came for and left other real objects in the same images unlabeled.\n\n"
             "Normal training treats every unlabeled region as background, so it\n"
-            "learns to stop finding the objects nobody got to. With this on, a second\n"
-            "copy of the model, trailing it closely, marks regions it is\n"
-            "fairly sure about; where you drew nothing, those are dropped from the\n"
-            "loss instead. Nothing is ever added to your labels.\n\n"
-            "Costs a forward pass per batch and a second copy of the model in memory,\n"
-            "and turns mosaic off for the epochs it is active.\n\n"
-            "Measured to help on medium and larger models at large image sizes; at\n"
-            "nano it came out level with or slightly behind normal training. It\n"
-            "usually lowers mAP while raising recall, because a find nobody labeled\n"
-            "scores as a false positive. The epoch with the best recall is kept as\n"
-            "weights/recall_best.pt beside best.pt.\n\n"
-            + ("Measured on detection only. The mechanism is identical on\n"
-               "segmentation: it masks the same classification loss, and leaves\n"
-               "the mask loss on your polygons alone, but the size of the\n"
-               "mAP-for-recall trade there has not been measured.\n\n"
+            "learns to stop finding the objects nobody got to. With this on, the\n"
+            "model you start from first looks through the training images. Whatever it\n"
+            "is fairly sure about where you drew nothing is dropped from the loss\n"
+            "instead. Nothing is ever added to your labels.\n\n"
+            "So it needs a model already trained on your labels: train once without it,\n"
+            "then start from that model with this on.\n\n"
+            "It protects a good model on sparsely labeled images, where normal training\n"
+            "makes it worse. To make the model better, add annotations. Scores can read\n"
+            "low either way, because a find nobody labeled counts as a mistake. The\n"
+            "epoch with the best recall is kept as weights/recall_best.pt beside best.pt.\n\n"
+            + ("Measured on detection only, not on segmentation.\n\n"
                if self.task != 'detect' else "")
             + PU_MODELS_NOTE)
         self.pu_dataset_combo.setToolTip(self.pu_dataset_tooltip)
@@ -1336,9 +1318,9 @@ class Base(QDialog):
         behind a greyed-out box would send `pu_dataset` on the next run of a
         model that had nothing to do with the choice.
 
-        Stock RT-DETR is refused for its weights rather than its family: one
-        already trained on the user's labels can run PU, so browsing to it turns
-        the control back on.
+        Stock weights are refused because they do not know the user's labels. A
+        model already trained on those can run PU, so browsing to one turns the
+        control back on.
 
         The dropdown's families are refused by name. A browsed .pt is refused
         only when its run's args.yaml says it was trained from one of them;

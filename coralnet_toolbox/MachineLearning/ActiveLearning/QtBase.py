@@ -182,15 +182,8 @@ TRAINING_DEFAULTS = {
     # False to match Train Model. Turned on, the in-place dataset folds weighted
     # sampling in through WeightedInMemoryDataset (the MRO composition test).
     'weighted': False,
-    # Off. An Active Learning project is positive unlabeled by construction, but
-    # at this dialog's defaults -- a nano model, imgsz 640, 30 epochs -- PU
-    # measured level with plain training (scripts/PU_Testbed.py: -0.010 and
-    # -0.002 mAP50-95 on clean test, yolov8n and yolo11n, three seeds each)
-    # while costing about 1.5x the training time and a second copy of the model
-    # in memory. What it did for the loop came from its early stopping rule,
-    # which every round now gets anyway (union_stopping below). The switch stays
-    # for larger models at larger image sizes, which is where the band's
-    # benefit was measured.
+    # Off. An Active Learning project is positive unlabeled by construction, but PU
+    # needs a model that already knows the labels, which a first round does not have.
     'pu_dataset': False,
     # Stop a round only once fitness *and* recall have both stalled
     # (PUDetection.UnionEarlyStopping), for plain rounds as well as PU ones. Ours,
@@ -1031,27 +1024,20 @@ class Base(QDialog):
             f"{unlabeled} are treated as unknown rather than as guaranteed background.\n\n"
             "This is the normal state of an Active Learning project. You confirm what\n"
             "the round put in front of you and leave the rest of the frame alone, so\n"
-            "real objects sit unlabeled in images that count as fully reviewed. A copy\n"
-            "of the model that trails it closely marks regions it is fairly confident\n"
-            "about, and where you drew nothing those are dropped from the loss instead\n"
+            "real objects sit unlabeled in images that count as fully reviewed. Before\n"
+            "a round, the model it starts from looks through the training images. What it\n"
+            "is fairly sure about where you drew nothing is dropped from the loss instead\n"
             "of teaching the model that nothing is there. Your labels are never added to.\n"
             "Images marked complete or negative are left out of this: on those,\n"
             f"anything not {unlabeled} really is background. So is the spot of a wrong\n"
             "prediction you deleted.\n\n"
-            "Costs a forward pass per batch and a second copy of the model in memory,\n"
-            "about 1.5 times the training time, and turns mosaic off for the epochs it\n"
-            "is active.\n\n"
-            "Off by default. The measured benefit needs a medium or larger model at a\n"
-            "large image size; at nano and image size 640, this dialog's defaults, it\n"
-            "came out level with normal training.\n"
-            "It usually lowers mAP while raising recall, because finding an\n"
-            "unlabeled object scores as a false positive. PU rounds are therefore\n"
-            "only ever compared with other PU rounds, and are marked (PU) in the\n"
-            "Rounds table.\n\n"
-            + ("All of that was measured on detection. On segmentation the band is\n"
-               "the same code masking the same classification loss, and the mask\n"
-               "loss still sees only your polygons, but the size of the trade there\n"
-               "has not been measured.\n\n" if self.task != 'detect' else "")
+            "The first round trains without it, because the model has to know your labels\n"
+            "before it can look. With Warm Start on, it is available from the next.\n\n"
+            "It protects a good model from sparse annotations, where normal training\n"
+            "makes it worse. Verifying more predictions is what makes the model better.\n"
+            "PU rounds are only ever compared with other PU rounds, and are marked (PU)\n"
+            "in the Rounds table.\n\n"
+            + ("Measured on detection only, not on segmentation.\n\n" if self.task != 'detect' else "")
             + PU_MODELS_NOTE)
         self.pu_dataset_combo = bool_combo(TRAINING_DEFAULTS['pu_dataset'],
                                            self.pu_dataset_tooltip)
@@ -1932,7 +1918,7 @@ class Base(QDialog):
 
         Where PU is offered, the families it can run come first and the ones it
         refuses come last, marked, along with each of their models. Nothing is
-        removed. PU is the default on one setting, not a requirement of the
+        removed. PU is one setting, not a requirement of the
         dialog, and the Model box is editable while Browse adds to it, so a
         hidden family would still be reachable by typing or browsing. Ordering
         plus a label says the same thing without taking the model away, and
@@ -2751,8 +2737,8 @@ class Base(QDialog):
         than what was asked for.
 
         Asked of the model the next round starts from, which with Warm Start is
-        the best round's rather than the one in the box. RT-DETR depends on it:
-        its stock weights cannot run PU, and the first round's can.
+        the best round's rather than the one in the box. PU depends on it: stock
+        weights cannot run it, and the first round's can.
         """
         if getattr(self, 'pu_dataset_combo', None) is None:
             return
@@ -2777,7 +2763,7 @@ class Base(QDialog):
                 note = f"PU is off: {name} cannot run it. {alternative} is the same size and can."
             else:
                 note = f"PU is off: {reason}"
-                if pu_supported_model(model)[0]:  # stock RT-DETR
+                if pu_supported_model(model)[0]:  # stock weights
                     note += " Warm Start does that for you after the first round."
             self.pu_unavailable_note.setText(note)
             self.pu_unavailable_note.setVisible(True)
