@@ -10,6 +10,7 @@ the scatter plot visualization with built-in ML pipeline controls.
 import hashlib
 from functools import partial
 import os
+from types import SimpleNamespace
 import time
 import traceback
 import numpy as np
@@ -49,6 +50,9 @@ from coralnet_toolbox.Explorer.core.feature_vectors import (
     color_features, color_texture_features, fill_background, mean_of_groups,
     pool_backbone_output, pool_region_tokens, prefix_token_count, rotations,
 )
+from coralnet_toolbox.Explorer.core.verified_similarity import (
+    MIN_VERIFIED, background_boxes, background_ids, rank_by_verified,
+)
 from coralnet_toolbox.Explorer.managers.CacheManager import CacheManager
 from coralnet_toolbox.Explorer.workers import EmbeddingPipelineWorker
 from coralnet_toolbox.Features.ModelRegistry import YOLO_MODELS, is_yolo_model, is_live_yolo_model
@@ -58,6 +62,7 @@ from coralnet_toolbox.Features.Extractor import model_supports_dense
 
 from coralnet_toolbox.Icons import get_icon
 from coralnet_toolbox.utilities import pixmap_to_numpy, pixmap_to_numpy_bgr, pixmap_to_pil
+from coralnet_toolbox.utilities import plural, show_status
 from coralnet_toolbox.paths import resolve_weights
 
 
@@ -80,7 +85,9 @@ HANDCRAFTED_MODELS = (COLOR_MODEL, COLOR_TEXTURE_MODEL)
 MEAN_POOL_KEY_SUFFIX = "__meanpool"      # HF transformers: mean of patch tokens
 MASKED_KEY_SUFFIX = "__masked"           # polygon background filled before a deep model
 ROTATIONS_KEY_SUFFIX = "__rot4"          # deep features averaged over 4 rotations
-IMAGE_TOKENS_KEY_SUFFIX = "__imgtok"     # dense-model tokens pooled from a whole-image pass
+# dense-model tokens pooled from a whole-image pass. The "bg" is for the background features
+# cached with them: vectors saved before those existed are not reused.
+IMAGE_TOKENS_KEY_SUFFIX = "__imgtokbg"
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -158,6 +165,7 @@ class EmbeddingViewerWindow(QWidget):
         # Extraction options snapshot taken on the GUI thread for the worker:
         # {'mask_background': bool, 'rotations': 1 or 4}.
         self._extraction_options = {'mask_background': False, 'rotations': 1}
+        self._image_annotations = {}  # image path -> all its annotations, for image tokens
         self._pipeline_feature_metric = 'cosine'
         self._pipeline_model_name = None
         # Ward trees over the current features, cached so the gallery's Feature
@@ -1264,6 +1272,11 @@ class EmbeddingViewerWindow(QWidget):
         # Snapshot the extraction options here: the extractors run on the
         # worker thread and must not read widgets.
         self._extraction_options = self._get_extraction_options(model_name)
+        self._image_annotations = {}
+        if self._extraction_options.get('image_tokens'):
+            on_image = self.annotation_window.image_annotations_dict
+            self._image_annotations = {path: list(on_image.get(path, ()))
+                                       for path in {ann.image_path for ann in annotations}}
         self._pipeline_feature_metric = 'euclidean' if model_name in HANDCRAFTED_MODELS else 'cosine'
         self._pipeline_model_name = model_name
 
@@ -1956,8 +1969,9 @@ class EmbeddingViewerWindow(QWidget):
         Each image goes through the backbone once, whole, at the Feature
         Extractor dialog's input resolution and upsampling. An annotation's
         vector is the mean of the tokens under its polygon, weighted by how much
-        of each token it covers, so it carries the context around it. Runs on
-        the worker thread.
+        of each token it covers, so it carries the context around it. Each image
+        also caches the features of a few places nobody annotated, which the
+        "Similarity to verified" sort compares with. Runs on the worker thread.
         """
         options = self._extraction_options
         try:
@@ -1998,6 +2012,11 @@ class EmbeddingViewerWindow(QWidget):
                     if status_callback:
                         status_callback()
 
+                if on_batch:
+                    for item, vector in self._background_vectors(image_path, feature_map, image_hw):
+                        buffer_items.append(item)
+                        buffer_vectors.append(vector)
+
                 if on_batch and len(buffer_items) >= self.batch_size:
                     on_batch(buffer_items, np.array(buffer_vectors))
                     buffer_items, buffer_vectors = [], []
@@ -2008,6 +2027,28 @@ class EmbeddingViewerWindow(QWidget):
         finally:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
+
+    def _background_vectors(self, image_path, feature_map, image_hw):
+        """[(cache item, vector)] for places on the image that nobody annotated."""
+        boxes = []
+        for ann in self._image_annotations.get(image_path, ()):
+            try:
+                points = np.vstack(self._annotation_rings(ann)[0])
+                boxes.append([*points.min(0), *points.max(0)])
+            except Exception:
+                continue  # a mask covers the image and has no outline
+        found = []
+        for name, (x1, y1, x2, y2) in zip(background_ids(image_path), background_boxes(image_hw, boxes)):
+            ring = np.array([(x1, y1), (x2, y1), (x2, y2), (x1, y2)])
+            vector = pool_region_tokens(feature_map, image_hw, [ring])
+            if vector is not None:
+                found.append((self._cache_item(name), vector))
+        return found
+
+    @staticmethod
+    def _cache_item(name):
+        """What the feature cache needs of a data item, for features that have no annotation."""
+        return SimpleNamespace(annotation=SimpleNamespace(id=name))
 
     def _load_dense_extractor(self, model_name, input_size, upsample):
         """A FeatureExtractor for whole-image token maps.
@@ -3379,12 +3420,74 @@ class EmbeddingViewerWindow(QWidget):
         result['k'] = len(bins)
         return result
 
+    # -------------------------------------------------------------------------
+    # Similarity to verified (AnnotationViewer sort)
+    # -------------------------------------------------------------------------
+
+    def can_rank_by_verified(self):
+        """True when the current features are image tokens, which come with background ones."""
+        return self.has_feature_vectors() and IMAGE_TOKENS_KEY_SUFFIX in (self.current_feature_model_key or "")
+
+    def rank_by_verified(self):
+        """{annotation id: score 0 to 1} for the project's unverified annotations.
+
+        Every annotation with features from the current model takes part, whatever the
+        gallery's filter shows, so the verified ones need not be on display. The cached
+        vectors are used, not the embedding's own: those are compacted, and the
+        background ones are not in that space.
+        """
+        if not self.can_rank_by_verified():
+            return {}
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            annotations = [ann for ann in self.annotation_window.annotations_dict.values()
+                           if hasattr(ann, 'machine_confidence')]
+            places = [name for path in {ann.image_path for ann in annotations} for name in background_ids(path)]
+            items = [SimpleNamespace(annotation=ann) for ann in annotations] + [self._cache_item(n) for n in places]
+            vectors, _missing = self.cache_manager.get_features(items, self.current_feature_model_key)
+
+            annotations = [ann for ann in annotations if ann.id in vectors]
+            verified = [ann for ann in annotations
+                        if ann.verified and ann.label.short_label_code != REVIEW_LABEL]
+            unverified = [ann for ann in annotations if not ann.verified]
+            # A prediction below the uncertainty threshold is labeled Review; the model's
+            # own suggestion is what it should look like.
+            predicted = [ann.label.short_label_code for ann in unverified]
+            predicted = [ann.predicted_code() if code == REVIEW_LABEL else code
+                         for ann, code in zip(unverified, predicted)]
+
+            def rows(names):
+                return np.array([vectors[name] for name in names if name in vectors], dtype=np.float32)
+
+            scores = rank_by_verified(
+                rows([ann.id for ann in verified]), [ann.label.short_label_code for ann in verified],
+                rows([ann.id for ann in unverified]),
+                [None if code == REVIEW_LABEL else code for code in predicted], rows(places))
+            ranked = {ann.id: float(score) for ann, score in zip(unverified, scores) if np.isfinite(score)}
+        except Exception as e:
+            print(f"Similarity to verified unavailable: {type(e).__name__}: {e}")
+            traceback.print_exc()
+            show_status(self.main_window, "Similarity to verified failed. See the console for details.", 8000)
+            return {}
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        if ranked:
+            message = (f"Ranked {plural(len(ranked), 'prediction')} against "
+                       f"{plural(len(verified), 'verified annotation')}")
+        else:
+            message = (f"Nothing ranked: a label needs {MIN_VERIFIED} verified annotations with features. "
+                       "Show them in the gallery and press Apply Embeddings")
+        show_status(self.main_window, message, 8000)
+        return ranked
+
     def _notify_annotation_viewer_feature_state(self):
-        """Enable or disable the AnnotationViewer's "Features" sort option."""
+        """Enable or disable the AnnotationViewer's sorts that need features."""
         try:
             viewer = getattr(self.main_window, 'annotation_viewer_window', None)
             if viewer is not None and hasattr(viewer, 'update_feature_bins_state'):
                 viewer.update_feature_bins_state(self.has_feature_vectors())
+                viewer.update_verified_similarity_state(self.can_rank_by_verified())
         except Exception:
             pass
 

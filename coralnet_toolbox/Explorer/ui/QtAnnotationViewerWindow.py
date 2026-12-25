@@ -21,6 +21,9 @@ from coralnet_toolbox.QtProgressBar import ProgressBar
 from coralnet_toolbox.utilities import show_status
 
 
+VERIFIED_SORT = "Similarity to verified"
+
+
 # ----------------------------------------------------------------------------------------------------------------------
 # Classes
 # ----------------------------------------------------------------------------------------------------------------------
@@ -95,6 +98,8 @@ class AnnotationViewerWindow(QWidget):
         self._group_headers = []
         # "Features" result for one layout pass (sorting and grouping both read it)
         self._feature_bins_cache = None
+        # "Similarity to verified" result, kept until it is asked for anew
+        self._verified_scores = None
         
         # Display options
         self.current_widget_size = app_theme.scale_int(96)
@@ -179,14 +184,16 @@ class AnnotationViewerWindow(QWidget):
         
         self.sort_combo = QComboBox()
         self.sort_combo.addItems(["None", "Label", "Image", "Confidence", "Area",
-                                  "Features"])
+                                  "Features", VERIFIED_SORT])
         self.sort_combo.insertSeparator(self.sort_combo.findText("Features"))
         self.sort_combo.currentTextChanged.connect(self._on_sort_changed)
         self.sort_combo.setMinimumWidth(100)
         self.sort_combo.setToolTip(
             "Sort annotations by: None (no sort), Label, Image, Confidence score,\n"
             "Area size, Features (bins of similar-looking annotations, from the\n"
-            "embedding viewer's features).\n"
+            "embedding viewer's features), Similarity to verified (unverified\n"
+            "annotations, those that look most like the verified ones of their\n"
+            "label first).\n"
             "Similarity to the selection is applied automatically when you grow a\n"
             "selection by similarity in the embedding viewer (Ctrl+Shift+Wheel)")
         toolbar.addWidget(self.sort_combo)
@@ -215,7 +222,8 @@ class AnnotationViewerWindow(QWidget):
 
         # Features is disabled until the EmbeddingViewer has the data it needs.
         # The separator keeps it grouped away from the standard sorts.
-        self._set_feature_bins_sort_item_enabled(False)
+        self._set_sort_item_enabled("Features", False)
+        self.update_verified_similarity_state(False)
 
         toolbar.addSeparator()
 
@@ -357,6 +365,7 @@ class AnnotationViewerWindow(QWidget):
             self.applied_filter_state = self.filter_state.copy()
             self._filter_applied = True
             self._crop_batch_declined = False
+            self._verified_scores = None
             self.refresh_annotations()
             if self._crop_batch_declined:
                 self.applied_filter_state = previous_state
@@ -1246,6 +1255,7 @@ class AnnotationViewerWindow(QWidget):
         # A new layout pass re-reads the ranking and bins; the caches only span one pass.
         self._similarity_cache = None
         self._feature_bins_cache = None
+        # (_verified_scores is kept: verifying from the top must not reshuffle the rest.)
         # If the user has not applied the filter, show placeholder and skip
         if not getattr(self, '_filter_applied', False):
             self._show_placeholder()
@@ -1370,6 +1380,9 @@ class AnnotationViewerWindow(QWidget):
                 for ann_id in members:
                     rank[ann_id] = len(rank)
             items.sort(key=lambda i: rank.get(i.annotation.id, len(rank)))
+        elif sort_type == VERIFIED_SORT:
+            scores = self._get_verified_scores()
+            items.sort(key=lambda i: self._verified_similarity_sort_key(i, scores))
         elif sort_type == "Similarity":
             # Distances come from the EmbeddingViewer's last neighbour anchor
             # (Ctrl+Shift+Wheel). Anchor annotations sit at 0.0 and rank first;
@@ -1403,6 +1416,9 @@ class AnnotationViewerWindow(QWidget):
                 color = None
             elif sort_type == "Confidence":
                 key = self._confidence_group_key(item)
+                color = None
+            elif sort_type == VERIFIED_SORT:
+                key = self._verified_similarity_group_key(item, self._get_verified_scores())
                 color = None
             elif sort_type == "Similarity":
                 similarity_map, space, anchor_ids = self._get_similarity_ranking()
@@ -1607,10 +1623,10 @@ class AnnotationViewerWindow(QWidget):
     # Toolbar Event Handlers
     # -------------------------------------------------------------------------
     
-    def _set_feature_bins_sort_item_enabled(self, enabled: bool):
-        """Enable or disable the 'Features' entry in the sort combo."""
+    def _set_sort_item_enabled(self, text, enabled: bool):
+        """Enable or disable an entry in the sort combo."""
         try:
-            idx = self.sort_combo.findText("Features")
+            idx = self.sort_combo.findText(text)
             if idx < 0:
                 return
             item = self.sort_combo.model().item(idx)
@@ -1620,7 +1636,7 @@ class AnnotationViewerWindow(QWidget):
                 item.setFlags(item.flags() | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
             else:
                 item.setFlags(item.flags() & ~(Qt.ItemIsEnabled | Qt.ItemIsSelectable))
-                if self.sort_combo.currentText() == "Features":
+                if self.sort_combo.currentText() == text:
                     self.sort_combo.setCurrentText("None")
         except Exception:
             pass
@@ -1628,9 +1644,48 @@ class AnnotationViewerWindow(QWidget):
     def update_feature_bins_state(self, has_features: bool):
         """Called by EmbeddingViewerWindow when feature vectors appear or are dropped."""
         self._feature_bins_cache = None
-        self._set_feature_bins_sort_item_enabled(has_features)
+        self._set_sort_item_enabled("Features", has_features)
         if has_features and self.sort_combo.currentText() == "Features":
             self._recalculate_layout()
+
+    def update_verified_similarity_state(self, available: bool):
+        """Called by EmbeddingViewerWindow when its features change: can they rank by the verified ones?"""
+        self._verified_scores = None
+        self._set_sort_item_enabled(VERIFIED_SORT, available)
+        idx = self.sort_combo.findText(VERIFIED_SORT)
+        self.sort_combo.setItemData(idx, "" if available else (
+            "Needs features taken from whole images. In the embedding viewer choose a\n"
+            "DINO model, set Feature source to Image tokens under Advanced, and press\n"
+            "Apply Embeddings with your verified annotations in the gallery."), Qt.ToolTipRole)
+        if available and self.sort_combo.currentText() == VERIFIED_SORT:
+            self._recalculate_layout()
+
+    def _get_verified_scores(self):
+        """{annotation id: similarity to the verified annotations of its label}.
+
+        Worked out when the sort is chosen, the filter applied or new features arrive, and
+        kept in between, so the gallery holds still while the user verifies from the top.
+        """
+        if self._verified_scores is None:
+            ev = getattr(self.main_window, 'embedding_viewer_window', None)
+            self._verified_scores = ev.rank_by_verified() if ev is not None else {}
+        return self._verified_scores
+
+    @staticmethod
+    def _verified_similarity_sort_key(item, scores):
+        """Most similar first, then what could not be ranked, then the verified ones."""
+        if getattr(item.annotation, 'verified', False):
+            return (2, 0.0)
+        score = scores.get(item.annotation.id)
+        return (1, 0.0) if score is None else (0, -score)
+
+    @classmethod
+    def _verified_similarity_group_key(cls, item, scores):
+        """Header for an item of the Similarity to verified sort."""
+        if getattr(item.annotation, 'verified', False):
+            return "Verified"
+        score = scores.get(item.annotation.id)
+        return "Not ranked" if score is None else f"Similarity {cls._confidence_bucket_label(score)}"
 
     def _on_bins_changed(self, _value):
         """Re-cut the bins at the new count (the tree is cached, so this is cheap)."""
@@ -1790,6 +1845,7 @@ class AnnotationViewerWindow(QWidget):
     def _on_sort_changed(self, sort_type):
         """Handle sort type change."""
         self.active_ordered_ids = []
+        self._verified_scores = None
         if hasattr(self, 'bins_spin_action'):
             self.bins_spin_action.setVisible(sort_type == "Features")
         self._recalculate_layout()

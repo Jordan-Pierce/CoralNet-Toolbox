@@ -687,6 +687,13 @@ The gallery displays annotation crops as a scrollable grid of thumbnail images. 
   - **Bins** spinbox (shown while this sort is active): **Auto** picks the count where the tree splits most cleanly (between sqrt(N)/4 and sqrt(N), 3 to 40); set 2-50 to choose your own. Re-cutting is instant
   - Ctrl+click a bin header to select the whole bin
   - Bins are built from the annotations in the gallery, so apply a filter first to bin only a label or image
+- **Similarity to verified**: Unverified annotations, those that look most like the verified annotations of their label first. Use it to work through predictions whose confidence tells you little: check from the top, and stop where they turn bad
+  - It needs features taken from whole images: in the Embedding Viewer choose a DINO model, set **Feature source** to **Image tokens** under **Advanced**, then press **Apply Embeddings** with your verified and unverified annotations in the gallery
+  - Leave **Upsample** **Off** in the Feature Extractor dialog. At 4x the order was no better when tested, took over three times as long and used about 21 GB of GPU memory at an Input Resolution of 1024
+  - Each label needs at least 10 verified annotations; others are listed under "Not ranked". Predictions marked Review are ranked as the label the model suggested
+  - Once the embedding has run you can filter to **Unverified**; the verified annotations still count
+  - The order holds still while you verify. Pick the sort again or press **Apply Filter** to rank with the ones you added
+  - It is an order to check in, not an approval: some annotations near the top will still be wrong
 - **Similarity**: Not in the dropdown; the gallery switches to it automatically when you select annotation(s) and grow the selection by similarity in the Embedding Viewer (<kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Wheel</kbd>). It sorts by distance to the selected anchor(s), and its entry disappears again when the embedding is rebuilt or cleared. Pick any other sort to leave it
   - Anchors are grouped first, then bands of cosine similarity, with unranked annotations last
 
@@ -727,6 +734,7 @@ The embedding viewer displays annotations as points in 2D or 3D space, where pro
   - **Exaggeration**: Cluster separation strength (5.0-60.0; default 5.0; higher = more distinct clusters)
 - **Mask background** (deep models only): Fill a polygon's crop outside the polygon with its mean colour, so a thin or diagonal polygon is not embedded as its neighbours
 - **Rotation-invariant** (deep models only): Average the features of the crop at 0, 90, 180 and 270 degrees (four times slower)
+- **Feature source** (DINO and CLIP models only): **Crop** embeds each annotation's crop on its own; **Image tokens** runs each whole image through the model once and averages what is under the annotation, at the Feature Extractor dialog's **Input Resolution** and **Upsample** settings
 - Color features always use the polygon's own pixels and are already rotation-invariant
 
 **Feature Bins**

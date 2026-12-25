@@ -70,6 +70,21 @@ judged by eye:
 So it kept the model from being damaged by the missing annotations. It did not make
 the model better: for that the annotations themselves have to grow.
 
+The same for YOLO11n, already trained on organisms, on 30 held-out Tator frames judged
+the same way. Last epoch, mean of three repeats, AP50, and in brackets how many of the
+organisms it finds at 0.5 confidence:
+
+                          252 human annotations    1,139 predictions added
+    before training       0.727 (47%)              0.727 (47%)
+    plain training        0.675 (0%)               0.843 (38%)
+    the replaced version  0.680 (23%)              0.820 (53%)
+    this one              0.767 (31%)              0.851 (47%)
+
+With only the few human annotations it is worth +0.092 over plain training (90% range
+0.066 to 0.118). Once confident predictions have been added to them little is left to
+protect: +0.009 (0.002 to 0.010). The replaced version ran with its mosaic schedule, which
+is not what separates them: this one scores 0.768 on it.
+
 **What this replaced.** Until 2026-12-24 the YOLO models used a live teacher
 instead: an EMA copy of the model in training, asked again on every batch, after a
 warmup, with mosaic switched off once it was active. It could start from stock
