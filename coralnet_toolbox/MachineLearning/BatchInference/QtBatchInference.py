@@ -6,7 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 
-from PyQt5.QtCore import Qt, QThread, pyqtSignal, QMutex, QMutexLocker
+from PyQt5.QtCore import (Qt, QCoreApplication, QEvent, QThread, pyqtSignal, QMutex,
+                          QMutexLocker)
 from PyQt5.QtWidgets import (QApplication, QMessageBox, QVBoxLayout,
                              QLabel, QDialog, QDialogButtonBox, QGroupBox,
                              QFormLayout, QComboBox, QHBoxLayout, QSpinBox,
@@ -704,9 +705,9 @@ class BatchInferenceDialog(QDialog):
         self.setWindowIcon(get_window_icon("coralnet.svg"))
         self.setWindowTitle("Batch Inference")
         self.resize(500, 500)
-        # Sized by its own showEvent, so the event filter's fit_dialog leaves it alone
+        # Sized by _fit_height, so the event filter's fit_dialog leaves it alone
         self.setProperty("fitted", True)
-        self._height_fitted = False
+        self._fitted_height = None
         # Keep this dialog on top so users can update highlights while it is open
         try:
             self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
@@ -734,18 +735,21 @@ class BatchInferenceDialog(QDialog):
         # Information box; its text follows the selected model (_update_info_text).
         self.setup_info_layout()
 
-        # Two-tab layout: "Settings" holds the model/source-dependent controls
-        # (sections are shown/hidden by _update_visible_sections rather than
-        # greyed out); "Thresholds" holds the threshold widget.
+        # "Settings" holds the model-dependent controls (sections are shown/hidden
+        # by _update_visible_sections rather than greyed out), "Thresholds" the
+        # threshold widget. "Video" only shows while a video is selected.
         self.tabs = QTabWidget()
 
         self.settings_tab = QWidget()
         self.settings_layout = QVBoxLayout(self.settings_tab)
         self.thresholds_tab = QWidget()
         self.thresholds_layout = QVBoxLayout(self.thresholds_tab)
+        self.video_tab = QWidget()
+        self.video_tab_layout = QVBoxLayout(self.video_tab)
 
         self.tabs.addTab(self.settings_tab, "Settings")
         self.tabs.addTab(self.thresholds_tab, "Thresholds")
+        self.tabs.addTab(self.video_tab, "Video")
         # Stretch factor 1 so the tab area absorbs extra height; the button
         # row below keeps its natural size instead of the tabs being truncated.
         self.layout.addWidget(self.tabs, 1)
@@ -756,6 +760,7 @@ class BatchInferenceDialog(QDialog):
         self.setup_thresholds_layout()
         self.settings_layout.addStretch()
         self.thresholds_layout.addStretch()
+        self.video_tab_layout.addStretch()
 
         self.setup_buttons_layout()
 
@@ -882,12 +887,7 @@ class BatchInferenceDialog(QDialog):
         except Exception:
             pass
 
-        # Only now are the sections that do not apply hidden. Until then the layout
-        # asks for all of them at once, about twice the height that is needed.
-        if not self._height_fitted:
-            self._height_fitted = True
-            self.layout.activate()
-            self.resize(self.width(), self.layout.totalHeightForWidth(self.width()))
+        self._fit_height()
 
     # What each task does, shown under the intro in the Information box. Feature
     # is keyed by its action, since Extract and Densify do different things.
@@ -900,12 +900,8 @@ class BatchInferenceDialog(QDialog):
         "See Anything": "See Anything finds objects like your reference examples in the selected rasters.",
         "Extract Feature Maps": "Feature extracts a dense feature map for each selected raster and "
                                 "caches it on disk.",
-        "Densify Patches": "Feature densifies each raster's existing labels into its mask. Patches, "
-                           "polygons and mask classes seed a feature map, and every pixel gets "
-                           "the class it most resembles; Review patches are ignored. Standard "
-                           "uses the whole image. Tiled uses only each raster's work areas, at "
-                           "full input resolution, and skips rasters without any. Orthomosaics "
-                           "require Tiled.",
+        "Densify Patches": "Feature fills each raster's mask from its existing labels. "
+                           "Orthomosaics require Tiled.",
     }
 
     def setup_info_layout(self):
@@ -916,8 +912,6 @@ class BatchInferenceDialog(QDialog):
         layout = QVBoxLayout()
         self.info_label = QLabel()
         self.info_label.setWordWrap(True)
-        # Top-aligned: the label reserves room for its longest text (see
-        # _reserve_stable_height), so shorter texts shouldn't float mid-box.
         self.info_label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         self.info_label.setToolTip(
             "Run a deployed model on multiple selected images to generate automatic\n"
@@ -1056,7 +1050,13 @@ class BatchInferenceDialog(QDialog):
 
         self.feature_action_combo = QComboBox()
         self.feature_action_combo.addItems(["Extract Feature Maps", "Densify Patches"])
-        self.feature_action_combo.setToolTip("Extract Feature Maps: cache a dense feature map for each raster.\nDensify Patches: fill each raster's mask from its existing labels.")
+        self.feature_action_combo.setToolTip(
+            "Extract Feature Maps: cache a dense feature map for each raster.\n"
+            "Densify Patches: fill each raster's mask from its existing labels.\n"
+            "Patches, polygons and mask classes seed a feature map, and every pixel\n"
+            "gets the class it most resembles. Review patches are ignored.\n"
+            "Standard uses the whole image. Tiled uses only each raster's work areas,\n"
+            "at full input resolution, and skips rasters without any.")
         self.feature_action_combo.currentTextChanged.connect(self._on_feature_action_changed)
         self._feature_form.addRow("Action:", self.feature_action_combo)
 
@@ -1156,7 +1156,7 @@ class BatchInferenceDialog(QDialog):
 
         video_box.setLayout(video_layout)
         self.video_group = video_box
-        self.settings_layout.addWidget(video_box)
+        self.video_tab_layout.addWidget(video_box)
 
         # Connect handlers
         try:
@@ -1368,6 +1368,7 @@ class BatchInferenceDialog(QDialog):
         has_video = self._highlighted_has_video()
         if hasattr(self, 'video_group'):
             self.video_group.setVisible(has_video)
+            self.tabs.setTabVisible(self.tabs.indexOf(self.video_tab), has_video)
 
         # --- Type combo: tiling only applies to image rasters on tiling models
         # (Feature tiles only to densify, over each raster's work areas).
@@ -1380,6 +1381,8 @@ class BatchInferenceDialog(QDialog):
                 self.inference_type_combo.setCurrentText("Standard")
             self.inference_type_combo.setEnabled(type_enabled)
 
+        self._fit_height()
+
     @staticmethod
     def _set_row_visible(widget, visible):
         """Show or hide a form row: the field and its label."""
@@ -1388,50 +1391,20 @@ class BatchInferenceDialog(QDialog):
         if label is not None:
             label.setVisible(visible)
 
-    def _reserve_stable_height(self):
-        """Reserve room for the tallest task so switching models keeps one height.
+    def _fit_height(self):
+        """Size the dialog to the controls and text shown right now.
 
-        Sections, rows and the Information text are shown per model, so the
-        dialog's natural height used to jump with every switch. Measure each
-        task's layout with all of its rows shown (and every Information text),
-        keep the tallest as minimum heights, then restore the real visibility.
-        Video Options follow the source rather than the task, so they only count
-        while a video is selected.
+        A dialog the user made taller keeps its height unless it needs more.
         """
-        def height_of(group):
-            group.ensurePolished()
-            group.layout().invalidate()
-            return group.sizeHint().height()
-
-        worker_rows = (self.save_annotations_combo, self.batch_size_spin)
-        for widget in (*worker_rows, *self._densify_widgets):
-            self._set_row_visible(widget, True)
-        options_full = height_of(self.options_group)
-        feature_full = height_of(self.feature_group)
-        for widget in worker_rows:
-            self._set_row_visible(widget, False)
-        options_base = height_of(self.options_group)
-        classify = height_of(self.task_specific_group)
-        video = height_of(self.video_group)
-        self._update_visible_sections()
-
-        # Worker models show every Options row; Classify / Feature drop two of
-        # them but add their own group below.
-        spacing = self.settings_layout.spacing()
-        margins = self.settings_layout.contentsMargins()
-        height = max(options_full, options_base + spacing + max(classify, feature_full))
-        if self._highlighted_has_video():
-            height += spacing + video
-        self.settings_tab.setMinimumHeight(height + margins.top() + margins.bottom())
-
-        # The Information text wraps, so measure every variant at the current width.
-        width = self.info_label.width()
-        info_heights = []
-        for task in (None, *self.TASK_INFO):
-            self.info_label.setText(self._info_text(task))
-            info_heights.append(self.info_label.heightForWidth(width))
-        self._update_info_text()
-        self.info_label.setMinimumHeight(max(info_heights))
+        if not self.isVisible():
+            return
+        # Rows were just shown or hidden; let that reach the outer layout first.
+        QCoreApplication.sendPostedEvents(None, QEvent.LayoutRequest)
+        self.layout.activate()
+        needed = self.layout.totalHeightForWidth(self.width())
+        if self._fitted_height in (None, self.height()) or self.height() < needed:
+            self.resize(self.width(), needed)
+            self._fitted_height = self.height()
 
     def on_inference_type_changed(self, inference_type):
         """
@@ -1659,9 +1632,6 @@ class BatchInferenceDialog(QDialog):
 
             # Source changed → re-evaluate which sections apply (e.g. Video).
             self._update_visible_sections()
-            # Also runs on show (showEvent calls this), once widths are real.
-            if self.isVisible():
-                self._reserve_stable_height()
         except Exception:
             # Swallow errors to avoid noisy exceptions from signal handlers
             pass
