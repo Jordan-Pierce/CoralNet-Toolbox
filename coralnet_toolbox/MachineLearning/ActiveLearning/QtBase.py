@@ -101,12 +101,13 @@ from coralnet_toolbox.MachineLearning.ActiveLearning.QtImageScan import (CHANCE_
                                                                          SCAN_BATCH, SCAN_IMAGES,
                                                                          SCAN_PER_PICK, ImageScan,
                                                                          image_scores, pick_images)
-from coralnet_toolbox.MachineLearning.TrainModel.QtBase import TrainModelWorker
+from coralnet_toolbox.MachineLearning.TrainModel.QtBase import TrainModelWorker, starting_rates
 from coralnet_toolbox.MachineLearning.PUDetection import (IGNORE_CONF, IGNORE_CONF_MAX,
                                                          IGNORE_CONF_MIN, PU_MODELS_NOTE,
                                                          PU_THRESHOLD_NOTE, PU_TRAINERS,
                                                          REJECT_IOU,
                                                          pu_alternative,
+                                                         pu_can_start_from,
                                                          pu_supported_model,
                                                          pu_unavailable_tooltip)
 from coralnet_toolbox.MachineLearning.TrainModel.ModelCatalog import ModelPicker, default_model, model_families
@@ -264,7 +265,8 @@ def warm_start_schedule(params, class_count):
     Ultralytics' 'auto' optimizer ignores lr0, so a scaled rate needs the choice
     made here instead: AdamW at the rate auto fits to the class count, which is
     what it picks below 10,000 iterations -- far more than a round runs -- with
-    auto's own momentum. Any other optimizer keeps its rate, scaled.
+    auto's own momentum. Any other optimizer keeps its rate (starting_rates),
+    scaled.
 
     Only for a round that continues the best round's model on the same label
     set. When the label set grew the head is reset, and a fresh head needs a
@@ -276,7 +278,8 @@ def warm_start_schedule(params, class_count):
         lr0 = round(0.002 * 5 / (4 + int(class_count)), 6)
         overrides.update(optimizer='AdamW', momentum=0.9)
     else:
-        lr0 = float(params.get('lr0', 0.01))  # Ultralytics' default
+        # 0.01 is Ultralytics' default, which only SGD is left at.
+        lr0 = float(params.get('lr0', starting_rates(optimizer).get('lr0', 0.01)))
     overrides['lr0'] = lr0 * WARM_START_LR_SCALE
     return overrides
 
@@ -1081,6 +1084,7 @@ class Base(QDialog):
         # watch. Browse writes into it too, so this covers both ways the
         # model can change.
         self.model_combo.currentTextChanged.connect(self.update_pu_availability)
+        self.warm_start_combo.currentTextChanged.connect(self.update_pu_availability)
         self.update_pu_availability()
 
         return group_box
@@ -2741,17 +2745,20 @@ class Base(QDialog):
         The dropdown's families are refused by name. A path typed or browsed in
         is refused only when its run's args.yaml says it was trained from one of
         them, because a filename proves nothing and an earlier session's best.pt
-        is the most ordinary thing to continue from. Warm start substitutes such
-        a checkpoint on its own anyway, so the real check has to happen against
-        the built model -- it does, in TrainModelWorker.setup_pu_training, which
+        is the most ordinary thing to continue from. The real check happens
+        against the built model, in TrainModelWorker.setup_pu_training, which
         fails the round with the reason rather than training something other
         than what was asked for.
+
+        Asked of the model the next round starts from, which with Warm Start is
+        the best round's rather than the one in the box. RT-DETR depends on it:
+        its stock weights cannot run PU, and the first round's can.
         """
         if getattr(self, 'pu_dataset_combo', None) is None:
             return
 
-        model = self.chosen_model()
-        supported, reason, source = pu_supported_model(model)
+        model = self.next_start_model()
+        supported, reason, source = pu_can_start_from(model)
 
         self.pu_dataset_combo.setEnabled(supported)
         self.pu_dataset_label.setEnabled(supported)
@@ -2769,7 +2776,9 @@ class Base(QDialog):
             if alternative:
                 note = f"PU is off: {name} cannot run it. {alternative} is the same size and can."
             else:
-                note = f"PU is off: {name} cannot run it."
+                note = f"PU is off: {reason}"
+                if pu_supported_model(model)[0]:  # stock RT-DETR
+                    note += " Warm Start does that for you after the first round."
             self.pu_unavailable_note.setText(note)
             self.pu_unavailable_note.setVisible(True)
         self.update_pu_threshold_state()
@@ -3267,6 +3276,11 @@ class Base(QDialog):
             note = ("Warm start kept the backbone; the detection head was reset because "
                     "the label set grew.")
         return self.last_model_path, note
+
+    def next_start_model(self):
+        """The model the next round would start from if it were started now."""
+        classes = self.plan['classes'] if self.plan else (self.best_round or {}).get('labels', [])
+        return self.warm_start_source(classes)[0]
 
     def fine_tunes(self, model, classes):
         """Whether a round trains `model` at Fine Tune's reduced rate.
@@ -3844,6 +3858,7 @@ class Base(QDialog):
         self.epoch_bar.setVisible(False)
         self.progress_label.setVisible(False)
         self.refresh_dataset(quiet=False)
+        self.update_pu_availability()
         self.update_next_step()
         self.update_status_message()
 
@@ -3991,6 +4006,7 @@ class Base(QDialog):
             if weights and improved:
                 self.last_model_path = weights
                 self.best_round = self.round_history[-1]
+                self.update_pu_availability()
 
         self.finish_round()
 

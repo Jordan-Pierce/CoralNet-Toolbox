@@ -547,9 +547,11 @@ All dock windows (Annotation Window, Labels Window, Rasters Window, Confidence W
     have not boxed are treated as unknown rather than as background, so the model is not
     taught to ignore objects nobody has reached yet. It usually lowers mAP while raising
     recall, so PU rounds are marked **(PU)** and only compared with other PU rounds. Best
-    on medium or larger models at large image sizes; not available for RT-DETR, YOLOv10
-    or YOLO26. With DINOv2 it starts halfway through the epochs and leaves out at most 15
-    regions per image, because the layers that place its boxes start untrained
+    on medium or larger models at large image sizes; not available for YOLOv10 or
+    YOLO26. With DINOv2 it starts halfway through the epochs and leaves out at most 15
+    regions per image, because the layers that place its boxes start untrained. With RT-DETR
+    it needs weights already trained on your labels: run the first round without it, with
+    **Warm Start** on, and it becomes available for the next
   - **Stop** ends a running round after the current epoch, keeping what it trained
   - **New Session** forgets the rounds and starts over, and offers to clear out round
     folders left on disk. **Save Session** copies the best model, its results and a
@@ -589,7 +591,9 @@ All dock windows (Annotation Window, Labels Window, Rasters Window, Confidence W
       - **PU Dataset**: set True when the dataset is only partly annotated (real objects
         left unboxed). Unboxed regions the model is fairly sure about are dropped from the
         loss instead of being taught as background. Mosaic is turned off once it is active,
-        and the best-recall epoch is saved as `weights/recall_best.pt` beside `best.pt`
+        and the best-recall epoch is saved as `weights/recall_best.pt` beside `best.pt`.
+        RT-DETR needs weights already trained on your labels, because it looks for the
+        unlabeled objects once, before training; mosaic stays on for it
     - **Segment**: Train instance segmentation model
     - **Semantic**: Train semantic segmentation model
   - **Evaluate Model**: Evaluate a trained model

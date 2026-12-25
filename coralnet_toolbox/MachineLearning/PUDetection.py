@@ -40,12 +40,49 @@ detection run does, and its masks are trained on the user's polygons and nothing
 else.
 
 Not end-to-end models (yolov10, yolo26, and the ``Segment26`` head that
-yolo26-seg carries -- they use E2ELoss, a different object), not semantic
+yolo26-seg carries -- they use E2ELoss, a different object), and not semantic
 segmentation (``SemanticSegment`` is a per-pixel classifier with no anchor grid
 to mask; the Export Dataset dialog's "Treat as Ignore (Index 255)" option is the
-blunt, static version of this feature for that task), and not RT-DETR (Hungarian
-matching over queries). ``supports_pu`` is the gate, and it reads the built model
-rather than guessing from the filename.
+blunt, static version of this feature for that task). ``supports_pu`` is the
+gate, and it reads the built model rather than guessing from the filename.
+
+RT-DETR gets the same idea by another route, for detection, because it has no
+anchors to mask: 300 queries each predict one box, and matching pairs every
+annotation with exactly one of them. Three things differ (:class:`PURTDETRLoss`,
+:class:`PURTDETRTrainer`):
+
+    - The regions are found once, before training, by the weights the run starts
+      from, and carried through augmentation with each image. There is no teacher
+      and no warmup, and mosaic stays on. So the starting weights must already
+      know the user's labels: stock COCO weights would find nothing useful, and
+      the trainer refuses them.
+    - Per region only the most confident unmatched query is left out of the loss.
+      RT-DETR has no NMS: it learns to report an object once by being punished
+      for every further query on it, and that punishment has to stay.
+    - The regions never change during a run. What the model learns to find along
+      the way is still background until the next run looks again.
+
+Measured once, 2026-12-24: RT-DETR-L already trained on organisms, trained on for 40
+epochs on 202 Tator frames with 252 annotations and many organisms left
+unlabeled. Half the encoder frozen, three repeats, AP50 on 60 images from held-out
+dives judged by eye:
+
+    before training      0.800
+    plain training       0.725 last epoch, 0.768 best epoch
+    the port below       0.770             0.793
+    this one             0.797             0.798
+
+So it kept the model from being damaged by the missing labels. It did not make the
+model better: for that the annotations themselves have to grow. Everything after the
+next table is about the ignore band on YOLO models.
+
+The port is an earlier RT-DETR ignore band (tator-tools: ``tator_tools/pu_rtdetr.py``,
+numbers in ``results_table.csv``). It asks a live teacher in every batch and excuses
+every unmatched query centered in a region. One run each, against plain RT-DETR,
+scored on validation splits that were partly labeled themselves:
+
+    FathomNet-2026, 32 species  -> mAP50 0.230 to 0.280, recall 0.330 to 0.300
+    MDBC corals, single class   -> mAP50 0.197 to 0.151, recall 0.379 to 0.434
 
 What this is measured against, and the numbers to repeat wherever it is offered
 to a user. Four arms -- {complete labels, 20% of train boxes removed} x {stock
@@ -136,14 +173,13 @@ With a PU val split the ignore band's recall gain survives intact (+0.0364, 3 of
 seeds) while its mAP gain mostly does not (+0.0053, 2 of 3) -- more evidence that
 recall is the signal to steer by here, and the reason this class exists.
 
-Two things deliberately left out, neither measured against the above. *Injection*
--- adding the teacher's confident boxes to the batch as positives, rather than
-only masking uncertain regions out of the loss -- would break the contract this
-module is built on, that the student's positives are exactly the boxes the user
-drew, so it is not a knob here. And RT-DETR, whose Hungarian matching over
-queries gives the band no anchors to mask; that port is separate work. In
-previous works, both of these failed to improve over the baseline in a consistent 
-manner. Only Ignore-Band PU consistently worked.
+One thing is deliberately left out. *Injection* -- adding the teacher's confident
+boxes to the batch as positives, rather than only leaving uncertain regions out of
+the loss -- would break the contract this module is built on, that the student's
+positives are exactly the boxes the user drew, so it is not a knob here. It is also
+the part that failed when it was tried on RT-DETR (same tator-tools table): on MDBC
+precision fell from 0.23 to between 0.03 and 0.04, and on FathomNet-2026 it only
+about matched plain training.
 
 References:
     - S2Teacher (2025): https://arxiv.org/abs/2504.11111
@@ -157,17 +193,24 @@ import re
 import math
 import shutil
 import textwrap
-from copy import deepcopy
+from copy import copy, deepcopy
+from concurrent.futures import ThreadPoolExecutor
 
 import yaml
+import numpy as np
 import torch
+from torchvision.ops import nms
 
+from ultralytics.models.rtdetr import train as rtdetr_train
+from ultralytics.models.utils.loss import RTDETRDetectionLoss
 from ultralytics.models.yolo.detect.train import DetectionTrainer
 from ultralytics.models.yolo.segment.train import SegmentationTrainer
 from ultralytics.utils.loss import v8DetectionLoss, v8SegmentationLoss
+from ultralytics.utils.metrics import box_iou
 from ultralytics.utils.nms import non_max_suppression
+from ultralytics.utils.ops import xywh2xyxy, xyxy2xywh
 from ultralytics.utils.tal import make_anchors
-from ultralytics.utils.torch_utils import unwrap_model
+from ultralytics.utils.torch_utils import autocast, unwrap_model
 from ultralytics.utils import LOGGER, RANK
 
 from coralnet_toolbox.dino import dino_layer_indices
@@ -210,6 +253,12 @@ REJECT_IOU = 0.50       # a teacher box this close to a rejected one is the same
 DINO_WARMUP_FRACTION = 0.5
 DINO_MAX_TEACHER_DET = 15  # per image, the most confident ones
 
+# RT-DETR only. A query counts as being on an ignored region from this overlap.
+QUERY_IOU = 0.50
+# The logit an ignored query's scores are set to: a score of 2e-9, so its loss is
+# nothing and, being a constant, it carries no gradient either.
+IGNORED_LOGIT = -20.0
+
 # The extra checkpoint a PU run leaves beside best.pt: the epoch that recalled
 # best, rather than the epoch that scored best. Ultralytics selects best.pt on
 # fitness, which for detection is mAP50-95 alone -- precision and recall are both
@@ -243,10 +292,20 @@ PU_FAMILIES = "YOLOv3u, YOLOv5u, YOLOv8, YOLOv9, YOLO11, YOLO12 or DINOv2"
 # benchmark behind the tooltips' claims used YOLO models, so the note says so.
 PU_MODELS_NOTE = ("Works with: YOLOv3u, YOLOv5u, YOLOv8, YOLOv9, YOLO11, YOLO12 and\n"
                   "DINOv2, for detection and for instance segmentation (-seg).\n"
-                  "PU has been measured on YOLO models only. With DINOv2 it starts\n"
-                  "halfway through the epochs and leaves out at most 15 regions per image,\n"
-                  "because the layers that place its boxes start untrained.\n"
-                  "Not available for: RT-DETR, YOLOv10, YOLO26 (yolo26-seg included).")
+                  "The benefit described here was measured on YOLO models. With DINOv2 it\n"
+                  "starts halfway through the epochs and leaves out at most 15 regions per\n"
+                  "image, because the layers that place its boxes start untrained.\n"
+                  "RT-DETR works for detection, from weights already trained on your\n"
+                  "labels. It looks for the regions once, before training, and keeps\n"
+                  "mosaic on. In one test it kept a good model from getting worse on\n"
+                  "sparsely labeled images, where normal training did. It did not make\n"
+                  "that model better.\n"
+                  "Not available for: YOLOv10, YOLO26 (yolo26-seg included).")
+
+# Why a stock RT-DETR cannot start a PU run, and what to do about it.
+PU_RTDETR_WEIGHTS_NOTE = ("RT-DETR needs weights already trained on your labels, because it "
+                          "looks for the unlabeled objects before training starts. Train it "
+                          "once without PU Dataset, then start from that model.")
 
 # The PU Threshold tooltip, the same in both dialogs.
 PU_THRESHOLD_NOTE = ("How confident the model has to be about a region you did not label\n"
@@ -297,6 +356,12 @@ def pu_close_mosaic(epochs, dino=False):
     return max(0, epochs - pu_warmup_epochs(epochs, dino))
 
 
+def _has_rtdetr_head(model):
+    """Whether a loaded model, as Ultralytics' YOLO() returns it, is an RT-DETR."""
+    layers = getattr(getattr(model, 'model', model), 'model', None)
+    return bool(layers) and 'RTDETR' in type(layers[-1]).__name__.upper()
+
+
 def supports_pu(model):
     """Whether PU can run on this built model, and why not when it cannot.
 
@@ -313,8 +378,8 @@ def supports_pu(model):
         Detect / Segment26 /
           v10Detect, with
           one2one_cv2            -> E2ELoss           (yolov10, yolo26)
+        RTDETRDecoder            -> RTDETRDetectionLoss  (PU works, its own way)
         SemanticSegment          -> SemanticSegmentationLoss
-        RTDETRDecoder            -> RTDETRDetectionLoss
 
     -- so those are what is asked. The final check is the same one
     ``v8DetectionLoss.__init__`` makes: it reads ``stride``, ``nc`` and
@@ -337,10 +402,8 @@ def supports_pu(model):
     head = layers[-1]
     head_name = type(head).__name__
 
-    if 'RTDETR' in head_name.upper():
-        return False, ("RT-DETR trains through DETR-style Hungarian matching over "
-                       "queries, which has no anchors for the ignore band to mask. "
-                       f"Use a {PU_FAMILIES} model instead.")
+    if _has_rtdetr_head(model):
+        return True, ""  # whether its weights know the labels is PURTDETRTrainer's to check
     # one2one_cv2 is the test DetectionModel.init_criterion itself uses to pick
     # E2ELoss (8.4.153). The end2end flag alone is not enough: a YOLO26 head
     # reports end2end False and still trains through E2ELoss.
@@ -358,11 +421,7 @@ def supports_pu(model):
 # Families whose name is enough to rule them out, for greying the control out
 # before anything is downloaded or built. Matched against the file's basename.
 #   yolo10 / yolov10, yolo26  -> end-to-end, E2ELoss
-#   rtdetr                    -> DETR matching
 _UNSUPPORTED_NAMES = (
-    (re.compile(r'rtdetr', re.I),
-     "RT-DETR trains through query matching, which has no anchors for the "
-     "ignore band to mask."),
     (re.compile(r'yolo_?v?(10|26)', re.I),
      "YOLOv10 and YOLO26 are end-to-end models and train through a different "
      "loss, which this does not wrap."),
@@ -458,9 +517,28 @@ def pu_supported_model(model):
     return True, "", str(model or "").strip()
 
 
+# RT-DETR as Ultralytics ships it: COCO weights, or a yaml with no weights at all.
+_STOCK_RTDETR = re.compile(r'^rtdetr-[a-z0-9]+\.(pt|ya?ml)$', re.I)
+
+
+def pu_can_start_from(model):
+    """:func:`pu_supported_model`, for the weights a run would start from right now.
+
+    The difference is stock RT-DETR. The family can run PU, but only from weights
+    that already know the user's labels, and those do not. Only the name itself is
+    asked, never what it was trained from: a best.pt that began as rtdetr-l.pt is
+    exactly what is wanted. The weights are checked for real, against the labels,
+    when the run starts (:meth:`PURTDETRTrainer.get_model`).
+    """
+    supported, reason, source = pu_supported_model(model)
+    if supported and _STOCK_RTDETR.match(os.path.basename(source)):
+        return False, PU_RTDETR_WEIGHTS_NOTE, source
+    return supported, reason, source
+
+
 # The size letter of a refused family, so the suggestion keeps the model the
 # same size. YOLOv10's b (balanced) sits between m and l; l is the nearer offer.
-_REFUSED_SIZE = re.compile(r'yolo_?v?(?:10|26)([nsmblx])|rtdetr-([lx])', re.I)
+_REFUSED_SIZE = re.compile(r'yolo_?v?(?:10|26)([nsmblx])', re.I)
 
 
 def pu_alternative(name):
@@ -475,7 +553,7 @@ def pu_alternative(name):
     match = _REFUSED_SIZE.search(base)
     if not match:
         return None
-    size = (match.group(1) or match.group(2)).lower()
+    size = match.group(1).lower()
     suffix = "-seg" if "-seg" in base.lower() else ""
     return "yolo11{}{}.pt".format('l' if size == 'b' else size, suffix)
 
@@ -779,6 +857,58 @@ class PUSegmentationLoss(_PUIgnoreBand, v8SegmentationLoss):
     """
 
 
+class PURTDETRLoss(RTDETRDetectionLoss):
+    """RT-DETR's loss with one query per ignored region left out of the class term.
+
+    The trainer sets ``ignore`` before every batch: one tensor of normalized xyxy
+    boxes per image. With nothing in it this is the stock loss, on the stock code
+    path. The box terms never change, since they only ever read matched queries.
+
+    This applies to every decoder layer and to the encoder's proposals, each with
+    its own matching. The denoising queries ("_dn") are left alone: they are noised
+    copies of the user's own annotations, not guesses about the image.
+    """
+
+    is_pu_criterion = True  # read by the trainer's callbacks
+    pu_enabled = True  # from the first epoch; there is no teacher to wait for
+
+    def __init__(self, *args, ignore_conf=IGNORE_CONF, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.ignore_conf = ignore_conf
+        self.ignore = ()
+        self.epoch_ignore_count = 0
+        self.last_ignore_count = 0
+
+    def _get_loss(self, pred_bboxes, pred_scores, gt_bboxes, gt_cls, gt_groups, postfix="", match_indices=None):
+        if postfix != "_dn" and any(len(boxes) for boxes in self.ignore):
+            # Matched here, on the untouched scores, so what is ignored can never
+            # change which query an annotation is given.
+            if match_indices is None:
+                match_indices = self.matcher(pred_bboxes, pred_scores, gt_bboxes, gt_cls, gt_groups)
+            ignored = self._ignored_queries(pred_bboxes, pred_scores, match_indices)
+            pred_scores = pred_scores.masked_fill(ignored[..., None], IGNORED_LOGIT)
+        return super()._get_loss(pred_bboxes, pred_scores, gt_bboxes, gt_cls, gt_groups, postfix, match_indices)
+
+    @torch.no_grad()
+    def _ignored_queries(self, pred_bboxes, pred_scores, match_indices):
+        """(bs, num_queries) bool: the most confident unmatched query on each region.
+
+        One, not all of them. A second query on the same object is a duplicate, and
+        duplicates have to stay punished whether or not the object is annotated.
+        """
+        ignored = torch.zeros(pred_scores.shape[:2], dtype=torch.bool, device=pred_scores.device)
+        for i, boxes in enumerate(self.ignore):
+            if not len(boxes):
+                continue
+            # float32: the area of a small normalized box does not survive half precision
+            on_region = box_iou(xywh2xyxy(pred_bboxes[i].float()), boxes.float()) >= QUERY_IOU
+            scores = pred_scores[i].float().sigmoid().amax(-1, keepdim=True) * on_region
+            scores[match_indices[i][0]] = 0  # an annotation's own query is never ignored
+            best, query = scores.max(0)
+            ignored[i, query[best > 0]] = True
+        return ignored
+
+
 # ----------------------------------------------------------------------------------------------------------------------
 # Early stopping
 # ----------------------------------------------------------------------------------------------------------------------
@@ -911,38 +1041,29 @@ def install_union_stopping(trainer):
 # ----------------------------------------------------------------------------------------------------------------------
 
 
-class _PUTrainer:
-    """The EMA teacher and the PU schedule, as a mixin over a stock trainer.
+class _PURun:
+    """What every PU run shares, whichever way its regions are found.
 
-    Mixed in front of ``DetectionTrainer`` or ``SegmentationTrainer``. Which of
-    those it is decides the model class, the validator and the dataset, and none
-    of that is PU's business -- so this subclasses neither, and names only its
-    loss, through ``pu_loss_cls``. Pairing those wrong is silent rather than
-    loud: a segmentation run put through ``DetectionTrainer`` builds a
-    ``DetectionModel``, trains happily, and never trains a mask. Call
-    :func:`pu_trainer_for` rather than picking a class by hand.
+    The settings, the early stopping rule, recall_best.pt and pu_diagnostics.csv,
+    as a mixin over a stock trainer. The two ways of finding regions are
+    :class:`_PUTrainer`, which asks a teacher in every batch, and
+    :class:`PURTDETRTrainer`, which looks once before training.
 
-    Passed to ``model.train(trainer=...)``, which is Ultralytics' own hook for
-    this, so everything else about the run -- dataset class, callbacks, saving,
-    validation, early stopping -- is untouched. Its settings are the band's
-    threshold, ``pu_ignore_conf``, and the images it leaves alone,
-    ``pu_complete_images``, taken as constructor arguments because Ultralytics
-    builds the trainer itself from the class it is handed, as
+    Its settings are taken as constructor arguments because Ultralytics builds the
+    trainer itself from the class it is handed, as
     ``trainer(overrides=..., _callbacks=...)``, and refuses any key it does not
-    know in ``overrides``. A caller that sets either hands it
-    ``functools.partial(trainer, pu_ignore_conf=...)``. Everything else is the
-    constants at the top of this module, the validated values.
+    know in ``overrides``. A caller that sets any hands it
+    ``functools.partial(trainer, pu_ignore_conf=...)``:
 
-    The teacher is a frozen copy of the student updated after every optimizer
-    step as ``theta_t <- d * theta_t + (1 - d) * theta_s``, with ``d`` ramping up
-    from zero (see :data:`EMA_DECAY`), so over a short run it stays close to the
-    student. It is discarded when training ends; ``best.pt`` is the student,
-    which is what the rest of the toolbox reads.
+        pu_ignore_conf      the score at which a region is left out of the loss
+        pu_complete_images  image paths, as the dataset spells them, left alone
+        pu_progress         called as (done, total) while RT-DETR looks through the
+                            images; returning False ends the search early
+
+    Everything else is the constants at the top of this module.
     """
 
-    pu_loss_cls = None  # set by the concrete trainers below
-
-    def __init__(self, *args, pu_ignore_conf=None, pu_complete_images=(), **kwargs):
+    def __init__(self, *args, pu_ignore_conf=None, pu_complete_images=(), pu_progress=None, **kwargs):
         if pu_ignore_conf is None:
             pu_ignore_conf = IGNORE_CONF
         pu_ignore_conf = float(pu_ignore_conf)
@@ -952,27 +1073,11 @@ class _PUTrainer:
             raise ValueError(f"PU Threshold must be between 0 and 1 (got {pu_ignore_conf}).")
         self.pu_ignore_conf = pu_ignore_conf
         self.pu_complete_images = tuple(pu_complete_images or ())
+        self.pu_progress = pu_progress
         super().__init__(*args, **kwargs)
 
-    def _setup_train(self):
-        super()._setup_train()
-
-        student = unwrap_model(self.model)
-        dino = bool(dino_layer_indices(student))
-        self.pu_warmup = pu_warmup_epochs(self.epochs, dino)
-
-        self.teacher = deepcopy(student).eval()
-        for p in self.teacher.parameters():
-            p.requires_grad_(False)
-        self.teacher = self.teacher.to(self.device)
-        self._teacher_updates = 0
-        # The optimizer step count the teacher last followed; see _pu_update_teacher.
-        self._pu_seen_steps = self._pu_optimizer_steps()
-
-        criterion = self.pu_loss_cls(student, ignore_conf=self.pu_ignore_conf,
-                                     max_teacher_det=DINO_MAX_TEACHER_DET if dino else MAX_TEACHER_DET,
-                                     complete_images=self.pu_complete_images)
-        criterion.teacher = self.teacher
+    def _pu_install(self, criterion):
+        """Swap the loss in, and set up what a PU run records and stops on."""
         # Ultralytics builds the criterion lazily on the first loss call and
         # caches it here, so assigning it now is what swaps the loss.
         self.model.criterion = criterion
@@ -994,10 +1099,130 @@ class _PUTrainer:
 
         self._pu_best_recall = None
         self.add_callback("on_train_epoch_start", self._pu_epoch_start)
-        self.add_callback("on_train_batch_end", self._pu_update_teacher)
         # on_model_save, not on_fit_epoch_end: see _pu_track_recall.
         self.add_callback("on_model_save", self._pu_track_recall)
         self.add_callback("on_train_end", self._pu_finalize)
+
+    # Also a method, as it was before it moved out to serve plain runs too.
+    epoch_recall = staticmethod(epoch_recall)
+
+    def _pu_track_recall(self, *args, **kwargs):
+        """Keep a copy of the epoch that recalled best, as recall_best.pt.
+
+        ``best.pt`` is selected by Ultralytics on fitness, which for detection is
+        mAP50-95 alone. Under PU that is the number being deliberately spent: a
+        model that starts finding objects nobody labelled scores those finds as
+        false positives, so it can go on improving at the job it was given while
+        its fitness falls, and the epoch worth keeping is never written.
+
+        This runs as ``on_model_save``, which Ultralytics fires right after it
+        has appended the epoch's row to results.csv and written ``last.pt`` -- so
+        ``last.pt`` is exactly this epoch's model, and copying it is cheaper and
+        far safer than re-serialising a checkpoint by hand. Whoever reads the run
+        afterwards can find the same epoch by taking the best recall in
+        results.csv; both use a strict improvement, so both settle a tie on the
+        earlier epoch.
+
+        Not ``on_fit_epoch_end``, which this used to be. ``final_eval`` fires that
+        once more after the last epoch, carrying best.pt's re-validation in
+        ``trainer.metrics`` while ``last.pt`` is still the final epoch, so a
+        re-validated recall a hair above the best epoch's copied the final epoch
+        over recall_best.pt. Measured in scripts/PU_Testbed.py: 3 of 18 rounds,
+        and in 2 of those the file then held the wrong epoch. ``final_eval`` never
+        fires ``on_model_save``.
+
+        Best-effort throughout: a failure here must not end a run that is
+        otherwise fine, because ``best.pt`` is still there to fall back on.
+        """
+        if RANK not in (-1, 0):
+            return
+        try:
+            recall = self.epoch_recall(getattr(self, 'metrics', None) or {})
+            if recall is None or (self._pu_best_recall is not None
+                                  and recall <= self._pu_best_recall):
+                return
+
+            wdir = str(getattr(self, 'wdir', '') or
+                       os.path.join(str(self.save_dir), 'weights'))
+            last = os.path.join(wdir, 'last.pt')
+            if not os.path.isfile(last):
+                # save=False, or an epoch Ultralytics chose not to write.
+                return
+
+            shutil.copyfile(last, os.path.join(wdir, RECALL_CHECKPOINT))
+            self._pu_best_recall = recall
+            LOGGER.info(f"PU: epoch {self.epoch + 1} is the best recall so far "
+                        f"({recall:.4f}); saved {RECALL_CHECKPOINT}.")
+        except Exception as e:
+            LOGGER.warning(f"PU: could not update {RECALL_CHECKPOINT} (non-fatal): {e}")
+
+    def _pu_log_diagnostics(self, epoch, crit):
+        if RANK not in (-1, 0):
+            return
+        with open(self.pu_diag_csv, "a") as f:
+            f.write(f"{epoch + 1},{crit.pu_enabled},{crit.ignore_conf:.4f},"
+                    f"{crit.last_ignore_count}\n")
+
+    def _pu_close_epoch(self, crit):
+        """Write the finished epoch's row and start counting the next one."""
+        crit.last_ignore_count = crit.epoch_ignore_count
+        self._pu_log_diagnostics(self.epoch - 1, crit)
+        crit.epoch_ignore_count = 0
+
+    def _pu_finalize(self, *args, **kwargs):
+        """Write the last epoch's row; no epoch-start call is coming to do it."""
+        crit = getattr(self.model, "criterion", None)
+        if not getattr(crit, "is_pu_criterion", False):
+            return
+        crit.last_ignore_count = crit.epoch_ignore_count
+        self._pu_log_diagnostics(self.epoch, crit)
+
+
+class _PUTrainer(_PURun):
+    """The EMA teacher and the PU schedule, as a mixin over a stock trainer.
+
+    Mixed in front of ``DetectionTrainer`` or ``SegmentationTrainer``. Which of
+    those it is decides the model class, the validator and the dataset, and none
+    of that is PU's business -- so this subclasses neither, and names only its
+    loss, through ``pu_loss_cls``. Pairing those wrong is silent rather than
+    loud: a segmentation run put through ``DetectionTrainer`` builds a
+    ``DetectionModel``, trains happily, and never trains a mask. Call
+    :func:`pu_trainer_for` rather than picking a class by hand.
+
+    Passed to ``model.train(trainer=...)``, which is Ultralytics' own hook for
+    this, so everything else about the run -- dataset class, callbacks, saving,
+    validation, early stopping -- is untouched.
+
+    The teacher is a frozen copy of the student updated after every optimizer
+    step as ``theta_t <- d * theta_t + (1 - d) * theta_s``, with ``d`` ramping up
+    from zero (see :data:`EMA_DECAY`), so over a short run it stays close to the
+    student. It is discarded when training ends; ``best.pt`` is the student,
+    which is what the rest of the toolbox reads.
+    """
+
+    pu_loss_cls = None  # set by the concrete trainers below
+
+    def _setup_train(self):
+        super()._setup_train()
+
+        student = unwrap_model(self.model)
+        dino = bool(dino_layer_indices(student))
+        self.pu_warmup = pu_warmup_epochs(self.epochs, dino)
+
+        self.teacher = deepcopy(student).eval()
+        for p in self.teacher.parameters():
+            p.requires_grad_(False)
+        self.teacher = self.teacher.to(self.device)
+        self._teacher_updates = 0
+        # The optimizer step count the teacher last followed; see _pu_update_teacher.
+        self._pu_seen_steps = self._pu_optimizer_steps()
+
+        criterion = self.pu_loss_cls(student, ignore_conf=self.pu_ignore_conf,
+                                     max_teacher_det=DINO_MAX_TEACHER_DET if dino else MAX_TEACHER_DET,
+                                     complete_images=self.pu_complete_images)
+        criterion.teacher = self.teacher
+        self._pu_install(criterion)
+        self.add_callback("on_train_batch_end", self._pu_update_teacher)
 
         if RANK in (-1, 0):
             LOGGER.info(f"PU: ignore-band training. warmup={self.pu_warmup} epochs "
@@ -1065,66 +1290,6 @@ class _PUTrainer:
                 v *= d
                 v += (1 - d) * msd[k].detach().to(v.dtype)
 
-    # Also a method, as it was before it moved out to serve plain runs too.
-    epoch_recall = staticmethod(epoch_recall)
-
-    def _pu_track_recall(self, *args, **kwargs):
-        """Keep a copy of the epoch that recalled best, as recall_best.pt.
-
-        ``best.pt`` is selected by Ultralytics on fitness, which for detection is
-        mAP50-95 alone. Under PU that is the number being deliberately spent: a
-        model that starts finding objects nobody labelled scores those finds as
-        false positives, so it can go on improving at the job it was given while
-        its fitness falls, and the epoch worth keeping is never written.
-
-        This runs as ``on_model_save``, which Ultralytics fires right after it
-        has appended the epoch's row to results.csv and written ``last.pt`` -- so
-        ``last.pt`` is exactly this epoch's model, and copying it is cheaper and
-        far safer than re-serialising a checkpoint by hand. Whoever reads the run
-        afterwards can find the same epoch by taking the best recall in
-        results.csv; both use a strict improvement, so both settle a tie on the
-        earlier epoch.
-
-        Not ``on_fit_epoch_end``, which this used to be. ``final_eval`` fires that
-        once more after the last epoch, carrying best.pt's re-validation in
-        ``trainer.metrics`` while ``last.pt`` is still the final epoch, so a
-        re-validated recall a hair above the best epoch's copied the final epoch
-        over recall_best.pt. Measured in scripts/PU_Testbed.py: 3 of 18 rounds,
-        and in 2 of those the file then held the wrong epoch. ``final_eval`` never
-        fires ``on_model_save``.
-
-        Best-effort throughout: a failure here must not end a run that is
-        otherwise fine, because ``best.pt`` is still there to fall back on.
-        """
-        if RANK not in (-1, 0):
-            return
-        try:
-            recall = self.epoch_recall(getattr(self, 'metrics', None) or {})
-            if recall is None or (self._pu_best_recall is not None
-                                  and recall <= self._pu_best_recall):
-                return
-
-            wdir = str(getattr(self, 'wdir', '') or
-                       os.path.join(str(self.save_dir), 'weights'))
-            last = os.path.join(wdir, 'last.pt')
-            if not os.path.isfile(last):
-                # save=False, or an epoch Ultralytics chose not to write.
-                return
-
-            shutil.copyfile(last, os.path.join(wdir, RECALL_CHECKPOINT))
-            self._pu_best_recall = recall
-            LOGGER.info(f"PU: epoch {self.epoch + 1} is the best recall so far "
-                        f"({recall:.4f}); saved {RECALL_CHECKPOINT}.")
-        except Exception as e:
-            LOGGER.warning(f"PU: could not update {RECALL_CHECKPOINT} (non-fatal): {e}")
-
-    def _pu_log_diagnostics(self, epoch, crit):
-        if RANK not in (-1, 0):
-            return
-        with open(self.pu_diag_csv, "a") as f:
-            f.write(f"{epoch + 1},{crit.pu_enabled},{crit.ignore_conf:.4f},"
-                    f"{crit.last_ignore_count}\n")
-
     def _pu_epoch_start(self, *args, **kwargs):
         """Close out the epoch that just ended, then switch PU on once warm."""
         crit = getattr(self.model, "criterion", None)
@@ -1135,9 +1300,7 @@ class _PUTrainer:
         # crit.pu_enabled still describes the epoch that just finished, so the
         # row is written before the flag is updated for the one starting.
         if epoch > 0:
-            crit.last_ignore_count = crit.epoch_ignore_count
-            self._pu_log_diagnostics(epoch - 1, crit)
-            crit.epoch_ignore_count = 0
+            self._pu_close_epoch(crit)
 
         if epoch < self.pu_warmup:
             crit.pu_enabled = False
@@ -1149,14 +1312,6 @@ class _PUTrainer:
         if RANK in (-1, 0):
             LOGGER.info(f"Epoch {epoch + 1}: PU ignore band active "
                         f"(last epoch excluded {crit.last_ignore_count} regions).")
-
-    def _pu_finalize(self, *args, **kwargs):
-        """Write the last epoch's row; no epoch-start call is coming to do it."""
-        crit = getattr(self.model, "criterion", None)
-        if not getattr(crit, "is_pu_criterion", False):
-            return
-        crit.last_ignore_count = crit.epoch_ignore_count
-        self._pu_log_diagnostics(self.epoch, crit)
 
 
 class PUDetectionTrainer(_PUTrainer, DetectionTrainer):
@@ -1178,6 +1333,150 @@ class PUSegmentationTrainer(_PUTrainer, SegmentationTrainer):
     pu_loss_cls = PUSegmentationLoss
 
 
+class PURTDETRTrainer(_PURun, rtdetr_train.RTDETRTrainer):
+    """RTDETRTrainer that leaves unannotated objects its starting weights can see
+    out of the loss.
+
+    Only the training loss differs. The model is the stock class and its EMA copy,
+    which is what gets saved, keeps the stock loss, so best.pt is an ordinary
+    RT-DETR checkpoint.
+    """
+
+    def __init__(self, *args, **kwargs):
+        # im_file -> regions found on it, normalized xywh. Kept because Ultralytics
+        # builds the dataset again after running out of memory, by which time the
+        # weights have moved.
+        self._pu_regions = {}
+        super().__init__(*args, **kwargs)
+
+    def get_model(self, cfg=None, weights=None, verbose=True):
+        """Refuse weights that cannot recognize any of the labels being trained.
+
+        They would find no regions, or the wrong ones, and the run would quietly
+        be normal training. One class to one class passes whatever the two are
+        called: Ultralytics copies that head across as it is.
+        """
+        def spelled(names):
+            return {str(name).strip().lower() for name in (names or {}).values()}
+
+        labels = spelled(self.data["names"])
+        known = spelled(getattr(weights, "names", None))
+        if not (labels & known or len(labels) == len(known) == 1):
+            raise ValueError(PU_RTDETR_WEIGHTS_NOTE)
+        return super().get_model(cfg, weights, verbose)
+
+    def build_dataset(self, img_path, mode="train", batch=None):
+        if mode != "train":
+            return super().build_dataset(img_path, mode, batch)
+        if self.args.tile:
+            raise ValueError("PU Dataset cannot train RT-DETR with 'tile' on.")
+
+        # Imported here: this module also has to load on its own, without Qt.
+        from coralnet_toolbox.MachineLearning.InPlaceTraining import CarriedBoxes, CarryingRTDETRDataset
+
+        # The stock trainer constructs the class its module names, with no way to
+        # ask for another. In-place training has already put one there that can
+        # carry boxes; for an exported folder it is put there just for this call.
+        named = rtdetr_train.RTDETRDataset
+        if not issubclass(named, CarriedBoxes):
+            rtdetr_train.RTDETRDataset = CarryingRTDETRDataset
+        try:
+            dataset = super().build_dataset(img_path, mode, batch)
+        finally:
+            rtdetr_train.RTDETRDataset = named
+
+        self._pu_find_regions(dataset, batch)
+        nothing = np.zeros((0, 4), dtype=np.float32)
+        for label in dataset.labels:
+            label["ignored"] = self._pu_regions.get(label["im_file"], nothing)
+        # Again, now that there are boxes to carry.
+        dataset.transforms = dataset.build_transforms(hyp=copy(self.args))
+        return dataset
+
+    @torch.no_grad()
+    def _pu_find_regions(self, dataset, batch=None):
+        """Run the starting weights over the training images, once.
+
+        Keeps what they are at least PU Threshold sure of, unless a person has
+        already settled it: annotated it, deleted it, or marked the image complete.
+        """
+        complete = set(self.pu_complete_images)
+        todo = [i for i, label in enumerate(dataset.labels)
+                if label["im_file"] not in self._pu_regions and label["im_file"] not in complete]
+        if not todo:
+            return
+        LOGGER.info(f"PU: looking for unlabeled objects on {len(todo)} training images...")
+
+        # A copy, so nothing about the model being trained changes: RT-DETR's decoder
+        # caches its anchors during a forward pass.
+        model = deepcopy(unwrap_model(self.model)).eval()
+        size = max(1, min(int(batch or 8), 8))
+        # Off while loading, or the images would be kept for mosaic and then handed
+        # to every dataloader worker.
+        augment, dataset.augment = dataset.augment, False
+        try:
+            with ThreadPoolExecutor(size) as pool:
+                for start in range(0, len(todo), size):
+                    if self.pu_progress is not None and self.pu_progress(start, len(todo)) is False:
+                        LOGGER.info(f"PU: stopped looking after {start} images.")
+                        break
+                    indices = todo[start:start + size]
+                    images = np.stack([loaded[0] for loaded in pool.map(dataset.load_image, indices)])
+                    if images.shape[-1] == 3:
+                        images = images[..., ::-1]  # BGR to RGB
+                    images = torch.from_numpy(images.transpose(0, 3, 1, 2).copy()).to(self.device).float() / 255
+                    with autocast(bool(self.amp), device=self.device.type):
+                        preds = model(images)
+                    while isinstance(preds, (list, tuple)):
+                        preds = preds[0]
+                    for i, pred in zip(indices, preds.float()):  # (queries, xywh + score + class)
+                        label = dataset.labels[i]
+                        self._pu_regions[label["im_file"]] = self._pu_unsettled(pred, label)
+        finally:
+            dataset.augment = augment
+        del model
+        if self.device.type == "cuda":
+            torch.cuda.empty_cache()
+
+        counts = [len(regions) for regions in self._pu_regions.values()]
+        LOGGER.info(f"PU: {sum(counts)} regions on {sum(map(bool, counts))} of {len(dataset.labels)} "
+                    f"images are left out of the loss.")
+
+    def _pu_unsettled(self, pred, label):
+        """One image's confident predictions that no person has ruled on, as xywh."""
+        pred = pred[pred[:, 4] >= self.pu_ignore_conf]
+        boxes = xywh2xyxy(pred[:, :4]).clamp(0, 1)
+        boxes = boxes[nms(boxes, pred[:, 4], 0.5)[:MAX_TEACHER_DET]]
+        for settled, limit in ((label["bboxes"], DEDUP_IOU), (label.get("rejected"), REJECT_IOU)):
+            if settled is not None and len(settled) and len(boxes):
+                settled = xywh2xyxy(torch.as_tensor(settled, dtype=boxes.dtype, device=boxes.device))
+                boxes = boxes[box_iou(boxes, settled).amax(1) < limit]
+        return xyxy2xywh(boxes).cpu().numpy().astype(np.float32)
+
+    def _setup_train(self):
+        super()._setup_train()
+        self._pu_install(PURTDETRLoss(nc=unwrap_model(self.model).nc, use_vfl=True,
+                                      ignore_conf=self.pu_ignore_conf))
+
+    def preprocess_batch(self, batch):
+        """Hand each batch's regions to the loss, which the model never shows them to."""
+        batch = super().preprocess_batch(batch)
+        crit = getattr(self.model, "criterion", None)
+        if getattr(crit, "is_pu_criterion", False):
+            crit.ignore = [boxes.to(self.device) for boxes in batch["ignored"]]
+            crit.epoch_ignore_count += sum(map(len, crit.ignore))
+        return batch
+
+    def pu_epoch_note(self):
+        """One short phrase describing what PU did this epoch, for the GUI log."""
+        crit = getattr(self.model, "criterion", None)
+        return f"PU: {crit.epoch_ignore_count} regions left out" if getattr(crit, "is_pu_criterion", False) else ""
+
+    def _pu_epoch_start(self, *args, **kwargs):
+        if self.epoch > 0:
+            self._pu_close_epoch(self.model.criterion)
+
+
 # The tasks PU can train, and the trainer each one needs. The dialogs read this
 # rather than naming a class, so adding a task is one entry here instead of a
 # condition in every caller -- and so no caller can pair a task with the wrong
@@ -1188,10 +1487,15 @@ PU_TRAINERS = {
 }
 
 
-def pu_trainer_for(task):
+def pu_trainer_for(task, model=None):
     """The PU trainer for a task, or None when that task has no PU path.
 
     None is the answer for classify and semantic, and it is the same answer the
-    dialogs use to decide whether to offer the control at all.
+    dialogs use to decide whether to offer the control at all. Give it the built
+    model too when there is one: RT-DETR detects like the others but needs its own
+    trainer.
     """
-    return PU_TRAINERS.get(str(task or "").strip().lower())
+    task = str(task or "").strip().lower()
+    if task == 'detect' and model is not None and _has_rtdetr_head(model):
+        return PURTDETRTrainer
+    return PU_TRAINERS.get(task)

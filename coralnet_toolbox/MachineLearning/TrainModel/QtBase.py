@@ -43,8 +43,8 @@ from coralnet_toolbox.pyspacer import (CORALNET_WEIGHTS_NAME, convert_coralnet_w
 
 from coralnet_toolbox.MachineLearning.PUDetection import (
     IGNORE_CONF, IGNORE_CONF_MAX, IGNORE_CONF_MIN, PU_MODELS_NOTE, PU_THRESHOLD_NOTE,
-    PU_TRAINERS, install_union_stopping, pu_close_mosaic, pu_supported_model,
-    pu_trainer_for, pu_unavailable_tooltip, supports_pu)
+    PU_TRAINERS, PURTDETRTrainer, install_union_stopping, pu_can_start_from, pu_close_mosaic,
+    pu_trainer_for, pu_unavailable_tooltip, supports_pu, _has_rtdetr_head)
 
 from coralnet_toolbox.Icons import get_window_icon
 
@@ -246,6 +246,39 @@ def encoder_freeze_list(model, fraction):
 # ----------------------------------------------------------------------------------------------------------------------
 
 
+# Starting learning rates. Ultralytics advises 1e-2 for SGD and 1e-3 for Adam and
+# AdamW, but its default is SGD's whichever optimizer is picked.
+ADAPTIVE_LR0 = 0.001
+TRAINED_RTDETR_LR0 = 0.0001
+
+
+def starting_rates(optimizer, trained_rtdetr=False):
+    """The learning rates to train with, as defaults: anything the user set wins.
+
+    With an optimizer chosen by hand, Ultralytics keeps SGD's rate for all of
+    them and starts every bias at a rate of 0.1 during warmup. Either one can
+    wreck a pretrained model within the first epoch. 'auto' picks its own rates
+    and is left alone, with one exception: an RT-DETR already trained on these
+    labels, which a first run's rate undoes.
+
+    Measured with one run each, mAP50. Trained models, 202 images, 3 epochs.
+    RT-DETR-L, 0.120 before training: auto 0.024, AdamW as Ultralytics has it
+    0.001, with only the bias rate fixed 0.003, with only lr0 at 1e-4 0.001, with
+    both 0.104. YOLO11n, 0.095 before: auto 0.131, AdamW as Ultralytics has it
+    0.023, as set here 0.088. A stock RT-DETR-L is the opposite case, and is why
+    trained_rtdetr is asked: on 200 images for 12 epochs auto reached 0.39, and
+    1e-4 only 0.11.
+    """
+    optimizer = str(optimizer or 'auto').lower()
+    if optimizer == 'auto':
+        if trained_rtdetr:
+            return {'optimizer': 'AdamW', 'lr0': TRAINED_RTDETR_LR0, 'warmup_bias_lr': 0.0}
+        return {}
+    if optimizer in ('sgd', 'musgd'):
+        return {'warmup_bias_lr': 0.0}
+    return {'lr0': TRAINED_RTDETR_LR0 if trained_rtdetr else ADAPTIVE_LR0, 'warmup_bias_lr': 0.0}
+
+
 class TrainModelWorker(QThread):
     """
     Worker thread for training a model.
@@ -365,6 +398,7 @@ class TrainModelWorker(QThread):
             self.model = YOLO(resolve_weights(self.model_path))
             # Set the task in the model itself
             self.model.task = self.params['task']
+            self.set_starting_rates()
             # Positive-unlabeled training, once the model exists to be asked.
             self.setup_pu_training()
             # Freeze layers, freeze encoder
@@ -496,13 +530,14 @@ class TrainModelWorker(QThread):
         `close_mosaic` is forced because it is not a preference here -- the EMA
         teacher scores 4-image collages badly, and its regions are exactly what
         the ignore band acts on. An explicit close_mosaic (a custom parameter,
-        or an imported args.yaml) is left alone.
+        or an imported args.yaml) is left alone. So is RT-DETR's: its regions are
+        found before training, on whole images.
         """
         if not self.pu_dataset:
             return
 
         task = self.params.get('task')
-        self.pu_trainer = pu_trainer_for(task)
+        self.pu_trainer = pu_trainer_for(task, self.model)
         if self.pu_trainer is None:
             raise ValueError("PU Dataset training covers detection and instance "
                              f"segmentation only (task is '{task}').")
@@ -512,13 +547,53 @@ class TrainModelWorker(QThread):
             raise ValueError(f"PU Dataset training cannot run on "
                              f"{os.path.basename(str(self.model_path))}: {reason}")
 
-        if 'close_mosaic' not in self.params:
+        if self.pu_trainer is not PURTDETRTrainer and 'close_mosaic' not in self.params:
             epochs = int(self.params.get('epochs', 100))
             dino = bool(dino_freeze_list(self.model.model))
             self.params['close_mosaic'] = pu_close_mosaic(epochs, dino)
             print(f"PU: mosaic disabled from epoch "
                   f"{epochs - self.params['close_mosaic'] + 1} on, so the teacher "
                   f"never scores a collage.")
+
+    def _pu_progress(self, done, total):
+        """Say how far RT-DETR's search for unlabeled objects is; False once stopped."""
+        self.training_status.emit(f"PU: looking for unlabeled objects, {done} of {total} images...")
+        return not self._stop_requested
+
+    def set_starting_rates(self):
+        """Fill in the learning rates nobody set; see starting_rates."""
+        rates = starting_rates(self.params.get('optimizer'), self.is_trained_rtdetr())
+        if not rates:
+            return
+
+        # 'auto' is replaced rather than filled in: it ignores any lr0 it is given.
+        optimizer = rates.pop('optimizer', None)
+        if optimizer:
+            self.params['optimizer'] = optimizer
+        for name, value in rates.items():
+            self.params.setdefault(name, value)
+        if 'lr0' in self.params:
+            print(f"Training with {self.params['optimizer']} at a learning rate of {self.params['lr0']}.")
+
+    def is_trained_rtdetr(self):
+        """Whether this is an RT-DETR that already knows every label in the dataset.
+
+        One class to one class counts whatever the two are called, because
+        Ultralytics copies that head across as it is.
+        """
+        if not _has_rtdetr_head(self.model):
+            return False
+        try:
+            with open(self.params['data'], encoding='utf-8') as f:
+                names = (yaml.safe_load(f) or {}).get('names') or []
+        except Exception:
+            return False  # a dataset that cannot be read fails with its own message
+
+        labels = set(names.values() if isinstance(names, dict) else names)
+        if self.params.get('single_cls'):
+            labels = {'item'}  # what Ultralytics renames them all to
+        known = set((self.model.names or {}).values())
+        return bool(labels) and (labels <= known or len(labels) == len(known) == 1)
 
     def set_weighted_dataset(self):
         """
@@ -605,7 +680,8 @@ class TrainModelWorker(QThread):
                 # which it would refuse as unknown.
                 trainer = functools.partial(trainer,
                                             pu_ignore_conf=self.pu_ignore_conf,
-                                            pu_complete_images=self.pu_complete_images)
+                                            pu_complete_images=self.pu_complete_images,
+                                            pu_progress=self._pu_progress)
             self.model.train(**self.params, device=self.device, trainer=trainer)
 
             # Post-run cleanup
@@ -1260,6 +1336,10 @@ class Base(QDialog):
         behind a greyed-out box would send `pu_dataset` on the next run of a
         model that had nothing to do with the choice.
 
+        Stock RT-DETR is refused for its weights rather than its family: one
+        already trained on the user's labels can run PU, so browsing to it turns
+        the control back on.
+
         The dropdown's families are refused by name. A browsed .pt is refused
         only when its run's args.yaml says it was trained from one of them;
         its filename alone proves nothing, and refusing PU for an earlier run's
@@ -1271,7 +1351,7 @@ class Base(QDialog):
             return
 
         model, _ = self.selected_model()
-        supported, reason, source = pu_supported_model(model)
+        supported, reason, source = pu_can_start_from(model)
 
         self.pu_dataset_combo.setEnabled(supported)
         self.pu_dataset_label.setEnabled(supported)
