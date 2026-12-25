@@ -34,6 +34,8 @@ from coralnet_toolbox.MachineLearning.WeightedDataset import WeightedSemanticDat
 from coralnet_toolbox.MachineLearning.WeightedDataset import WeightedClassificationDataset
 from coralnet_toolbox.MachineLearning.WeightedDataset import WeightedPolygonSemanticDataset
 from coralnet_toolbox.MachineLearning.EvaluateModel.QtBase import EvaluateModelWorker
+from coralnet_toolbox.MachineLearning.RoundAverage import (AVERAGE_WEIGHTS, average_weights,
+                                                           round_scores, write_scores)
 from coralnet_toolbox.MachineLearning.RunLog import capture_run_log
 from coralnet_toolbox.paths import resolve_weights
 
@@ -329,6 +331,9 @@ class TrainModelWorker(QThread):
         # (PUDetection.UnionEarlyStopping). Ours too, popped in pre_run. A PU
         # run installs that stopper itself, so this matters for the others.
         self.union_stopping = False
+        # Checkpoints of earlier rounds to average this run's last epoch with
+        # (Active Learning's Round Average). Ours too, popped in pre_run.
+        self.average_with = ()
         self.temp_data_yaml = None
         # Set when training reads straight from the project instead of a
         # dataset on disk; owns the patched dataset class and its scaffolding.
@@ -374,6 +379,7 @@ class TrainModelWorker(QThread):
             self.pu_ignore_conf = self.params.pop('pu_ignore_conf', None)
             self.pu_complete_images = tuple(self.params.pop('pu_complete_images', None) or ())
             self.union_stopping = bool(self.params.pop('union_stopping', False))
+            self.average_with = tuple(self.params.pop('average_with', None) or ())
             # The dropdown names a community model by its yaml's file name, which
             # ultralytics cannot find on its own; hand it the full path.
             community_configs = get_available_configs(task=self.params['task'])
@@ -670,6 +676,11 @@ class TrainModelWorker(QThread):
                                             pu_progress=self._pu_progress)
             self.model.train(**self.params, device=self.device, trainer=trainer)
 
+            # Before the cleanup: scoring it reads the validation images the same
+            # way training did.
+            if self.average_with and not self._stop_requested:
+                self.average_rounds()
+
             # Post-run cleanup
             self.post_run()
 
@@ -699,6 +710,34 @@ class TrainModelWorker(QThread):
             self.training_error.emit(f"Error during training: {e} (see console log)")
         finally:
             self._cleanup()
+
+    def average_rounds(self):
+        """Average this run's last epoch with the rounds before it, and score the result.
+
+        Leaves average.pt and average.json in the run folder, for the dialog to
+        compare with the round itself. A failure costs the average and not the
+        round: what training saved is still there.
+        """
+        run_dir = os.path.join(self.params['project'], self.params['name'])
+        weights = os.path.join(run_dir, 'weights')
+        average = os.path.join(weights, AVERAGE_WEIGHTS)
+        try:
+            self.training_status.emit(f"Averaging with the last {len(self.average_with)} rounds...")
+            average_weights([*self.average_with, os.path.join(weights, 'last.pt')], average)
+            metrics = YOLO(average).val(data=self.params['data'],
+                                        imgsz=self.params['imgsz'],
+                                        batch=self.params['batch'],
+                                        single_cls=bool(self.params.get('single_cls')),
+                                        workers=self.params.get('workers', 0),
+                                        device=self.device,
+                                        plots=False,
+                                        verbose=False,
+                                        project=run_dir,
+                                        name='average',
+                                        exist_ok=True)
+            write_scores(run_dir, round_scores(metrics.results_dict))
+        except Exception as e:
+            print(f"Warning: could not average this round with the ones before it: {e}")
 
     def post_run(self):
         """

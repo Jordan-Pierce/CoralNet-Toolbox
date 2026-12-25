@@ -14,10 +14,12 @@ keeps a record of whether the model is still improving.
 
 Three rules matter more than the rest:
 
-  * Training uses **verified annotations only**. An unverified annotation is a
-    model prediction, and training on those teaches the model its own guesses.
-    The failure is quiet -- metrics look fine while the model converges on its
-    own errors -- so it is the default rather than an option.
+  * Training uses **verified annotations only**, unless Train on Predictions is
+    on. An unverified annotation is a model prediction, and training on those for
+    good teaches the model its own guesses. The failure is quiet -- metrics look
+    fine while the model converges on its own errors. So with the option on they
+    are never for good: they stay unverified, and every round checks them again
+    before it uses them (see check_predictions).
   * Predictions arrive **unverified**, however confident. That already falls
     out of update_machine_confidence, so this dialog does not have to arrange
     it -- but the loop depends on it, so it is pinned by a test rather than
@@ -43,7 +45,8 @@ It also deliberately does not reimplement what the rest of the application
 already does. The Image Window is filtered to Needs Review, the Annotation Viewer
 lists what is waiting, and the canvas draws unverified annotations with a black
 outline. What was missing was a way to walk that queue without hunting for the
-next one, so that is all this offers.
+next one, and a fair handful of it to judge when there is more than anyone will
+walk, so that is all this offers.
 
 The dialog is split across two tabs because it did not otherwise fit on a
 1080p screen -- seven stacked group boxes wanted 1265 px and could not shrink
@@ -74,12 +77,13 @@ import random
 import shutil
 import datetime
 import statistics
+from types import SimpleNamespace
 
 import numpy as np
 import torch
 from torchvision.ops import box_iou
 
-from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtCore import QPointF, Qt, QTimer
 from PyQt5.QtGui import QBrush, QColor, QFont
 from PyQt5.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                              QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
@@ -100,7 +104,9 @@ from coralnet_toolbox.MachineLearning.ActiveLearning.QtImageScan import (CHANCE_
                                                                          PICK_RANDOM, PICK_UNCERTAIN,
                                                                          SCAN_BATCH, SCAN_IMAGES,
                                                                          SCAN_PER_PICK, ImageScan,
-                                                                         image_scores, pick_images)
+                                                                         image_scores, pick_images,
+                                                                         review_sample, right_cutoff)
+from coralnet_toolbox.MachineLearning.RoundAverage import read_average
 from coralnet_toolbox.MachineLearning.TrainModel.QtBase import TrainModelWorker, starting_rates
 from coralnet_toolbox.MachineLearning.PUDetection import (IGNORE_CONF, IGNORE_CONF_MAX,
                                                          IGNORE_CONF_MIN, PU_MODELS_NOTE,
@@ -111,6 +117,8 @@ from coralnet_toolbox.MachineLearning.PUDetection import (IGNORE_CONF, IGNORE_CO
                                                          pu_supported_model,
                                                          pu_unavailable_tooltip)
 from coralnet_toolbox.MachineLearning.TrainModel.ModelCatalog import ModelPicker, default_model, model_families
+
+from coralnet_toolbox.Morphological import fitting_ops
 
 from coralnet_toolbox.Rasters.QtRaster import MARK_COMPLETE, MARK_NEGATIVE
 from coralnet_toolbox.Rasters.extracted_images import has_active_set
@@ -241,7 +249,10 @@ WARM_START_OPTIONS = (
 # score is partly luck: on 114 of them (dinov2_small, 232 training images) the
 # last epoch beat the best one in 3 of 3 rounds on a separate set of 3,348 boxes,
 # by 0.01 to 0.02 mAP50.
-WEIGHTS_BEST, WEIGHTS_LAST = "Best Epoch", "Last Epoch"
+#
+# Round Average is the last epoch averaged with the last epochs of the rounds it
+# continues; see RoundAverage for what it gained.
+WEIGHTS_BEST, WEIGHTS_LAST, WEIGHTS_AVERAGE = "Best Epoch", "Last Epoch", "Round Average"
 
 WEIGHTS_OPTIONS = (
     (WEIGHTS_BEST,
@@ -249,7 +260,52 @@ WEIGHTS_OPTIONS = (
     (WEIGHTS_LAST,
      "The final epoch (last.pt). Safer when validation has few annotations, or many\n"
      "objects nobody has labeled: the highest score is then partly luck."),
+    (WEIGHTS_AVERAGE,
+     "The final epoch, averaged with those of the two rounds before it. Steadier than\n"
+     "any one round. Needs Warm Start, and works from the second round on."),
 )
+
+# How many rounds Round Average averages, the new one included.
+AVERAGE_ROUNDS = 3
+
+# The average is used unless it scores below this share of the round on its own.
+# Rounds that moved too far apart average into a model that finds next to nothing,
+# and that is what this catches. It is not a contest between the two: on a small
+# validation split one would be decided by luck.
+AVERAGE_FLOOR = 0.9
+
+# Train on Predictions: how much of a prediction the model that never trained on
+# predictions has to see. How sure the model in use has to be is the user's to set,
+# or read off their Review Sample answers (Auto).
+#
+# Confident predictions are what made a sparsely annotated project's model better
+# (blind AP50 0.892 -> 0.920, RT-DETR-L on Tator). Kept for good they also made it
+# worse: five rounds in, 15,800 of them against 2,300 human annotations, blind AP50
+# went 0.912 -> 0.908 -> 0.896 as mistakes were kept and learned again. Checked
+# again before every round, against both models, it went back to 0.913.
+SECOND_OPINION_CONF = 0.15
+
+# How many predictions Review Sample shows: enough to see how often the model is
+# right at each confidence, few enough to get through between two rounds.
+SAMPLE_SIZE = 100
+
+# Auto: use predictions from the lowest confidence where this share of the answers
+# was right. A fixed 0.80 did harm (Tator, RT-DETR-L, nobody reviewing): 99% right,
+# but a fifth of the predictions, so the model learned what it already knew and blind
+# AP50 went 0.834 -> 0.806 -> 0.778. The cutoff read off one sample was 0.30, and
+# with it the score held (0.837, 0.831).
+AUTO_CONF = 0.0  # The spin box's lowest value, which reads "Auto"
+AUTO_SHARE = 0.90
+# Answers it takes to set one, and how many of them have to be above it.
+AUTO_ANSWERS = 50
+AUTO_ANSWERS_ABOVE = 20
+# How faint a prediction the model is asked about while the cutoff is not known yet.
+AUTO_FLOOR = 0.05
+
+# Rounds in a row without a clear gain before the panel suggests stopping, and how
+# much higher a score has to be to count as one.
+PLATEAU_ROUNDS = 2
+CLEAR_GAIN = 0.01
 
 
 def warm_start_schedule(params, class_count):
@@ -532,7 +588,8 @@ RUNS_SUBDIR = 'active_learning'
 
 # Weights are kept for the most recent rounds only. Every round writes a full
 # Ultralytics run directory; ten rounds of a nano model is a few hundred MB of
-# checkpoints nobody will open again, and nothing pruned them.
+# checkpoints nobody will open again, and nothing pruned them. The few older ones a
+# later round still needs are kept as well; see rounds_in_use.
 KEEP_ROUND_WEIGHTS = 3
 
 # The Image Budget's ceiling when images come from a folder, whose size is only
@@ -691,6 +748,10 @@ class Base(QDialog):
         self.last_predicted_images = []
         # The Look In and Pick they were found with, from image_source()
         self.last_source = None
+        # What Review Sample has shown, by annotation id: where each prediction was and
+        # what it claimed, because a deleted one is no longer there to ask. Answers the
+        # model in use has trained on are dropped (on_training_completed).
+        self.sampled = {}
 
         # How many images marked complete count towards each split, from the
         # last recount. Only for saying so; the plan is what a round uses.
@@ -718,6 +779,9 @@ class Base(QDialog):
         self._post_round = False
         # Set while the automatic trigger has a round on its way; see maybe_auto_train
         self._auto_queued = False
+        # Set while a round is checking predictions before it trains. No worker
+        # exists yet, so nothing else says a round is on its way.
+        self._checking = False
         self.ready_status = False
         self.last_round_outcome = None
 
@@ -862,7 +926,7 @@ class Base(QDialog):
             "Train on the annotations you have already confirmed, then let the model propose "
             "more for you to review. Nothing is exported: training reads the project directly.\n"
             "Predictions always arrive unverified, so a later round never trains on an earlier "
-            "round's guesses."
+            "round's guesses unless Train on Predictions is on."
         )
         info_label.setOpenExternalLinks(True)
         info_label.setWordWrap(True)
@@ -986,8 +1050,49 @@ class Base(QDialog):
             "Best Epoch: the one that scored highest on the validation images.\n"
             "Last Epoch: the final one. Safer when validation has few annotations, or\n"
             "many objects nobody has labeled: the highest score is then partly luck.\n"
-            "Rounds are compared only with rounds that kept the same one.")
+            "Round Average: the final one, averaged with those of the two rounds before\n"
+            "it. Steadier than any one round. Needs Warm Start, and works from the second\n"
+            "round on. If the average scores clearly lower, the round alone is kept.\n"
+            "Best Epoch rounds are compared only with each other.")
         layout.addRow("Weights:", self.weights_combo)
+
+        self.train_on_combo = bool_combo(
+            False,
+            "Also train on predictions you have not reviewed, when the model is sure of\n"
+            "them. Worth turning on when images hold more objects than you can annotate.\n\n"
+            "They stay unverified, and none is used for good. Before each round the best\n"
+            "model looks again, and only what it still finds at the confidence on the\n"
+            "right is used. A model that never trained on predictions has to see it too,\n"
+            "while the session has one. So a mistake is dropped instead of learned again.\n\n"
+            "Used only on training images where you confirmed something, never for scoring.\n"
+            "Starts with the second round. With PU Dataset on, what is left out is not\n"
+            "taught as background either.\n\n"
+            "Better than verifying predictions in bulk: a verified one is trained on in\n"
+            "every later round, right or wrong.")
+        self.train_on_spinbox = QDoubleSpinBox()
+        self.train_on_spinbox.setRange(AUTO_CONF, 1.0)
+        self.train_on_spinbox.setSingleStep(0.05)
+        self.train_on_spinbox.setDecimals(2)
+        self.train_on_spinbox.setSpecialValueText("Auto")
+        self.train_on_spinbox.setValue(AUTO_CONF)
+        self.train_on_spinbox.setToolTip(
+            "How confident the model has to be.\n\n"
+            f"Auto: the lowest confidence where about {AUTO_SHARE:.0%} of your Review Sample answers\n"
+            f"were right. It needs {AUTO_ANSWERS} answers about the model in use, so check a new sample\n"
+            "after every round that is kept. Until then rounds use no predictions.\n\n"
+            "Or set it yourself. Lower uses more predictions and more mistakes. Too high is\n"
+            "no safer: the model then trains on little but what it already knows.\n"
+            "The lowest setting is Auto.")
+        self.train_on_spinbox.setEnabled(False)
+        self.train_on_combo.currentTextChanged.connect(
+            lambda text: self.train_on_spinbox.setEnabled(text == "True"))
+        # The panel says how many answers Auto is still short of
+        self.train_on_combo.currentTextChanged.connect(lambda _text: self.update_next_step())
+        self.train_on_spinbox.valueChanged.connect(lambda _value: self.update_next_step())
+        train_on_row = QHBoxLayout()
+        train_on_row.addWidget(self.train_on_combo, 1)
+        train_on_row.addWidget(self.train_on_spinbox)
+        layout.addRow("Train on Predictions:", train_on_row)
 
         group_box.setLayout(layout)
         return group_box
@@ -1267,7 +1372,26 @@ class Base(QDialog):
             True,
             "Run the freshly trained model on un-reviewed images so the next round of\n"
             "review is waiting for you when training finishes.")
-        layout.addRow("Predict:", self.predict_combo)
+        predict_row = QHBoxLayout()
+        predict_row.addWidget(self.predict_combo, 1)
+        layout.addRow("Predict:", predict_row)
+
+        # Beside Predict, since a row of its own made the dialog taller. Boxes
+        # only: a segmentation model's outline is its own statement about where the
+        # object ends, and SAM's in its place has not been tried.
+        self.fit_combo = None
+        if self.task == 'detect':
+            self.fit_combo = bool_combo(
+                False,
+                "Let SAM redraw each new prediction's box around the object inside it,\n"
+                "before you see it. Less to correct by hand, and tighter boxes for the\n"
+                "next round to learn from.\n"
+                "A box SAM cannot fit, or is unsure of, stays as the model drew it.\n\n"
+                "Load a model in the SAM Deploy Predictor to use this. It stays on the GPU\n"
+                "while rounds train.")
+            self.fit_label = QLabel("Fit Boxes:")
+            predict_row.addWidget(self.fit_label)
+            predict_row.addWidget(self.fit_combo, 1)
 
         self.look_in_combo = QComboBox()
         self.look_in_combo.addItem("This Project", None)
@@ -1457,10 +1581,29 @@ class Base(QDialog):
         self.progress_label.setVisible(False)
         layout.addWidget(self.progress_label)
 
-        # Four keys, in the order a hand moves along them. Previous and Next
+        # The next four keys are in the order a hand moves along them. Previous and Next
         # walk the queue; the two in the middle are the only two answers a
         # person gives to a prediction.
         button_layout = QHBoxLayout()
+
+        # First, because it is where to start when the queue is long. It opens
+        # the Gallery, so the four keys after it are not needed for it.
+        self.sample_button = QPushButton("Review Sample")
+        self.sample_button.setToolTip(
+            f"Show about {SAMPLE_SIZE} waiting predictions in the Gallery: some of every confidence,\n"
+            "from as many images as possible. Select them there, then:\n"
+            "Right: Ctrl+Space\n"
+            "Wrong: Delete\n"
+            "Cannot tell: Mark as Review\n"
+            "Press it again for more. The ones you have not answered yet stay in.\n\n"
+            "Your answers also set the confidence for Train on Predictions, when that is on Auto.")
+        self.sample_button.clicked.connect(self.open_review_sample)
+        button_layout.addWidget(self.sample_button)
+
+        separator = QFrame()
+        separator.setFrameShape(QFrame.VLine)
+        separator.setFrameShadow(QFrame.Sunken)
+        button_layout.addWidget(separator)
 
         self.previous_button = QPushButton("Previous")
         self.previous_button.setToolTip(
@@ -1640,8 +1783,8 @@ class Base(QDialog):
 
     @property
     def busy(self):
-        """Whether a round is training, or a search for images is running."""
-        return self.worker is not None or self.scan is not None
+        """Whether a round is starting or training, or a search for images is running."""
+        return self.worker is not None or self.scan is not None or self._checking
 
     def next_round_note(self):
         """How much more confirmed work it takes before the next round.
@@ -1820,13 +1963,17 @@ class Base(QDialog):
             "Change is measured against the previous round, and is the column worth\n"
             "reading: an absolute mAP says little without one to compare it to.\n"
             "Rounds trained on different label sets are not comparable, and say so.\n"
+            "Annotations reads 120 + 45 when a round also trained on 45 predictions.\n"
             "Rounds tagged PU, complete (scored on complete validation images alone) or\n"
-            "last epoch are compared only with rounds carrying the same tags.")
+            "last epoch are compared only with rounds carrying the same tags. An average\n"
+            "counts as a last epoch.")
         header = self.history_table.horizontalHeader()
         for index in range(len(HISTORY_HEADERS)):
             header.setSectionResizeMode(index, QHeaderView.Stretch)
         # The longest header, cut off when it only gets an equal share
         header.setSectionResizeMode(HISTORY_HEADERS.index("Train Images"), QHeaderView.ResizeToContents)
+        # Its tags are what say which rounds are comparable
+        header.setSectionResizeMode(HIST_ROUND, QHeaderView.ResizeToContents)
         layout.addWidget(self.history_table)
 
         group_box.setLayout(layout)
@@ -1985,6 +2132,7 @@ class Base(QDialog):
         """Read the project and start reporting progress when opened."""
         super().showEvent(event)
         self.thresholds_widget.initialize_thresholds()
+        self.update_fit_availability()
         self.begin_status_reporting()
         self.start_monitoring()
         self.refresh_dataset(quiet=False)
@@ -2047,6 +2195,8 @@ class Base(QDialog):
             self.image_window.imageSelected.connect(self.on_image_selected)
         except (TypeError, AttributeError):
             pass
+        # Loading or unloading a SAM model happens in this one
+        self.main_window.sam_deploy_predictor_dialog.finished.connect(self.update_fit_availability)
         self._monitoring = True
         self.update_status_message()
 
@@ -2063,6 +2213,10 @@ class Base(QDialog):
                 pass
         try:
             self.image_window.imageSelected.disconnect(self.on_image_selected)
+        except (TypeError, RuntimeError, AttributeError):
+            pass
+        try:
+            self.main_window.sam_deploy_predictor_dialog.finished.disconnect(self.update_fit_availability)
         except (TypeError, RuntimeError, AttributeError):
             pass
         self._monitoring = False
@@ -2656,11 +2810,15 @@ class Base(QDialog):
             if code not in self.class_memory:
                 self.class_memory.append(code)
 
-    def build_dataset(self):
+    def build_dataset(self, predictions=None):
         """Turn the current plan into an in-place dataset. Returns it, or None.
 
         The expensive half of what refresh_dataset used to do, kept apart so it
         runs once per round instead of once per checkbox.
+
+        Args:
+            predictions (dict, optional): image path -> unreviewed predictions to
+                train on as well, from check_predictions. Training images only.
         """
         if not self.plan:
             return None
@@ -2681,15 +2839,223 @@ class Base(QDialog):
         # Only PU needs telling: without it everything unannotated is background.
         rejected = self.rejected_boxes(classes) if self.pu_dataset_requested() else {}
 
+        training = dict(grouped)
+        for image_path, sure in (predictions or {}).items():
+            training[image_path] = grouped.get(image_path, []) + sure
+
         records_by_split = {
             split: InPlaceTraining.build_records(
-                image_paths, grouped, label_to_index, self.task, dimensions_for,
+                image_paths, training if split == 'train' else grouped,
+                label_to_index, self.task, dimensions_for,
                 negatives=negatives, rejected_by_image=rejected if split == 'train' else None)
             for split, image_paths in groups.items()
         }
 
         return InPlaceTraining.InPlaceDataset(
             self.task, records_by_split, classes, cache_root=self.cache_root())
+
+    def waiting_predictions(self):
+        """image path -> unreviewed predictions a round could train on as well.
+
+        Only on training images where a person confirmed something of an included
+        label: an image nobody has touched would train as though the predictions
+        were everything on it. Not on one marked complete, where whatever is left
+        unconfirmed is more likely wrong. And not where a confirmed annotation
+        already covers the object.
+        """
+        grouped, classes = self.plan['grouped'], self.plan['classes']
+        waiting = {}
+        for image_path in self.plan['groups']['train']:
+            confirmed = grouped.get(image_path, [])
+            if (self.image_mark(image_path) == MARK_COMPLETE
+                    or not any(a.label.short_label_code in classes for a in confirmed)):
+                continue
+            rows = [a for a in self.unverified_annotations(image_path)
+                    if a.label is not None and a.label.short_label_code in classes]
+            covered = self.overlaps([a.cropped_bbox for a in rows],
+                                    [a.cropped_bbox for a in confirmed])
+            rows = [a for a, overlap in zip(rows, covered) if overlap < 0.5]
+            if rows:
+                waiting[image_path] = rows
+        return waiting
+
+    def check_predictions(self):
+        """The unreviewed predictions this round trains on, checked again just now.
+
+        Never carried over from the round before. A prediction that was right to use
+        once can be one the model has since learned is wrong, and keeping it would
+        teach the mistake again. So the model in use has to find it at the chosen
+        confidence, whatever it scored when it was made. That alone is a model
+        agreeing with itself, so the latest one that never trained on predictions
+        has to see it too, if only faintly.
+
+        Returns:
+            (dict, int, float or None, str) or None: image path -> annotations, how
+                many were looked at, the confidence they had to have, and what Auto
+                has to say about that. None when the user cancelled.
+        """
+        waiting = self.waiting_predictions()
+        looked_at = sum(len(rows) for rows in waiting.values())
+        conf, note = self.train_on_spinbox.value(), ""
+        if not waiting:
+            return {}, 0, None, note
+
+        auto = conf == AUTO_CONF
+        answers = self.sample_answers() if auto else []
+        if auto and len(answers) < AUTO_ANSWERS:
+            return {}, looked_at, None, (f"Auto needs {AUTO_ANSWERS} answers from Review Sample "
+                                         f"and has {len(answers)}.")
+
+        independent = self.independent_round()
+        self._checking = True
+        try:
+            # The answers are looked at again too, for how sure this model is of them
+            images = list(dict.fromkeys([*waiting, *(shown.image_path for shown, _right in answers)]))
+            seen = self.detections(self.best_round, self.last_model_path,
+                                   AUTO_FLOOR if auto else conf, images)
+            if seen is None:
+                return None
+            if auto:
+                conf, note = self.auto_cutoff(answers, waiting, seen)
+                if conf is None:
+                    return {}, looked_at, None, note
+            waiting = self.still_found(self.best_round, seen, conf, waiting)
+
+            if waiting and independent is not None and independent is not self.best_round:
+                seen = self.detections(independent, independent['weights'], SECOND_OPINION_CONF,
+                                       list(waiting))
+                if seen is None:
+                    return None
+                waiting = self.still_found(independent, seen, SECOND_OPINION_CONF, waiting)
+        finally:
+            self._checking = False
+        return waiting, looked_at, conf, note
+
+    def sample_answers(self):
+        """[(what Review Sample showed, whether it was right)] for the ones answered since.
+
+        Verified as it was is right. Deleted, or given another label, is wrong. Still
+        waiting, marked as Review or gone some other way says nothing.
+        """
+        answers = []
+        review_label = self.label_window.get_review_label()
+        for shown in self.sampled.values():
+            annotation = self.annotation_window.annotations_dict.get(shown.id)
+            if annotation is None:
+                raster = self.image_window.raster_manager.get_raster(shown.image_path)
+                if raster is not None and shown.id in raster.rejected_predictions:
+                    answers.append((shown, False))
+            elif getattr(annotation, 'verified', False) and annotation.label is not review_label:
+                answers.append((shown, annotation.label.id == shown.label.id))
+        return answers
+
+    def auto_cutoff(self, answers, waiting, seen):
+        """(confidence to use, note) from the Review Sample answers, or (None, note)."""
+        def confidences(rows):
+            return self.seen_confidences(self.best_round, seen, rows)
+
+        scored = [(confidence, right) for (_shown, right), confidence
+                  in zip(answers, confidences([shown for shown, _right in answers]))
+                  if confidence is not None]
+        rows = [annotation for annotations in waiting.values() for annotation in annotations]
+        cutoff = right_cutoff([confidence for confidence, _right in scored],
+                              [right for _confidence, right in scored],
+                              [confidence for confidence in confidences(rows) if confidence is not None],
+                              AUTO_SHARE, AUTO_ANSWERS_ABOVE)
+        if cutoff is None:
+            return None, (f"Auto found no confidence where {AUTO_SHARE:.0%} are right, going by your "
+                          f"{len(answers)} Review Sample answers.")
+        return max(cutoff[0], AUTO_FLOOR), (f"Auto set the confidence to {cutoff[0]:.2f}, where about "
+                                            f"{cutoff[1]:.0%} are right.")
+
+    def detections(self, entry, weights, conf, image_paths):
+        """image path -> (boxes, confidences, labels) a round's model finds there at `conf`.
+
+        The labels are None from a model trained as Single Class: it says where, but
+        not what. None instead of the dictionary when the user cancelled.
+        """
+        model = self.load_trained_model(weights)
+        if model is None:
+            return {}
+
+        labels = list(entry.get('labels') or [])
+        any_label = len(model.names) != len(labels)
+        seen = {}
+        for image_path, results in self.predict_each(model, image_paths, "Checking Predictions",
+                                                     conf=conf):
+            boxes = results[0].boxes
+            seen[image_path] = (boxes.xyxy.cpu().numpy(), boxes.conf.cpu().numpy(),
+                                [None if any_label else labels[int(index)]
+                                 for index in boxes.cls.tolist()])
+        self.release_model(model)
+        return None if self._pass_cancelled else seen
+
+    @staticmethod
+    def seen_confidences(entry, seen, rows):
+        """How sure a round's model is of each row, None where it does not find it."""
+        labels = set(entry.get('labels') or [])
+        confidences = []
+        for row in rows:
+            code = row.label.short_label_code
+            boxes, sure, found = seen.get(row.image_path, ((), (), ()))
+            match = [index for index, other in enumerate(found) if other is None or other == code]
+            if code not in labels or not match:
+                confidences.append(None)
+                continue
+            overlap = box_iou(torch.as_tensor(np.asarray([row.cropped_bbox]), dtype=torch.float32),
+                              torch.as_tensor(boxes[match], dtype=torch.float32))[0].numpy()
+            on_it = sure[match][overlap >= 0.5]
+            confidences.append(float(on_it.max()) if len(on_it) else None)
+        return confidences
+
+    def still_found(self, entry, seen, conf, waiting):
+        """The predictions in `waiting` that are among a round's detections at `conf`.
+
+        A label the model was never trained on is let through, since it cannot have an
+        opinion on it.
+        """
+        labels = list(entry.get('labels') or [])
+        kept = {}
+        for image_path, annotations in waiting.items():
+            if image_path not in seen:
+                continue
+            boxes, sure, found = seen[image_path]
+            clear = np.flatnonzero(sure >= conf)
+            found = [found[index] for index in clear]
+            any_label = None in found
+            rows = [a for a in annotations if a.label.short_label_code in labels]
+            codes = [None if any_label else a.label.short_label_code for a in rows]
+            agreed = self.agreeing([a.cropped_bbox for a in rows], codes, boxes[clear], found)
+            rows = ([rows[index] for index in agreed]
+                    + [a for a in annotations if a.label.short_label_code not in labels])
+            if rows:
+                kept[image_path] = rows
+        return kept
+
+    @staticmethod
+    def agreeing(boxes, codes, found, found_codes):
+        """Indices of the boxes a model finds too: same label, IoU of at least 0.5.
+
+        One to one, best overlap first, so two predictions on one object cannot
+        both be confirmed by the same detection.
+        """
+        if not len(boxes) or not len(found):
+            return []
+        overlap = box_iou(torch.as_tensor(np.asarray(boxes), dtype=torch.float32),
+                          torch.as_tensor(np.asarray(found), dtype=torch.float32)).numpy()
+        same = np.array([[code == other for other in found_codes] for code in codes])
+        overlap = np.where(same, overlap, 0)
+
+        agreed, taken = [], set()
+        for index in np.argsort(-overlap, axis=None):
+            row, column = divmod(int(index), len(found))
+            if overlap[row, column] < 0.5:
+                break
+            if row in agreed or column in taken:
+                continue
+            agreed.append(row)
+            taken.add(column)
+        return sorted(agreed)
 
     def rejected_boxes(self, classes):
         """image path -> boxes of the predictions deleted there, for the included labels."""
@@ -2788,6 +3154,21 @@ class Base(QDialog):
         """PU Threshold for the next round, or None when the task has no PU control."""
         spinbox = getattr(self, 'pu_threshold_spinbox', None)
         return None if spinbox is None else round(float(spinbox.value()), 4)
+
+    def update_fit_availability(self, *_args):
+        """Fit Boxes is live only while a SAM model is loaded, and off otherwise."""
+        if self.fit_combo is None:
+            return
+        loaded = getattr(self.main_window.sam_deploy_predictor_dialog, 'loaded_model', None) is not None
+        self.fit_combo.setEnabled(loaded)
+        self.fit_label.setEnabled(loaded)
+        if not loaded:
+            self.fit_combo.setCurrentText("False")
+
+    def fit_boxes_requested(self):
+        """Whether SAM fits the predictions, as far as it is still loaded."""
+        self.update_fit_availability()
+        return self.fit_combo is not None and self.fit_combo.currentText() == "True"
 
     def update_budget_range(self, *_args):
         """Cap the Image Budget at the number of images the project holds.
@@ -3137,7 +3518,20 @@ class Base(QDialog):
                                 f"Cannot train: {self.ready_reason or 'not ready'}.")
             return
 
-        dataset = self.build_dataset()
+        predictions, looked_at, used_conf, auto_note = {}, 0, None, ""
+        train_on = self.train_on_combo.currentText() == "True"
+        has_model = bool(self.best_round and self.last_model_path
+                         and os.path.isfile(self.last_model_path))
+        if train_on and has_model:
+            checked = self.check_predictions()
+            if checked is None:
+                # A recount during the check saw a busy session and greyed it out.
+                self.train_button.setEnabled(True)
+                self.show_status("Active Learning: round not started, checking predictions was cancelled.")
+                return
+            predictions, looked_at, used_conf, auto_note = checked
+
+        dataset = self.build_dataset(predictions)
         if dataset is None:
             QMessageBox.warning(self, "Nothing to Train On",
                                 "There are no verified annotations for this task yet.")
@@ -3157,6 +3551,8 @@ class Base(QDialog):
         run_name = f"round_{round_number:02d}_{datetime.datetime.now():%Y%m%d_%H%M%S}"
 
         model, warm_note = self.warm_start_source(list(dataset.names))
+        # Before the line below, which may copy the file somewhere else.
+        source = self.round_of(model)
         # Also covers a path typed straight into the combo, which never went
         # past Browse and so was never protected.
         model = self.protect_chosen_model(model)
@@ -3166,6 +3562,11 @@ class Base(QDialog):
         # Ours too, popped by the worker: images PU's band has no business on,
         # because nothing on them is unannotated.
         params['pu_complete_images'] = sorted(self.plan['complete'] | self.plan['negatives'])
+        # Ours as well: the rounds to average this one with, none when it cannot be.
+        weights_kept = self.weights_combo.currentText()
+        average_with = (self.rounds_to_average(model, list(dataset.names))
+                        if weights_kept == WEIGHTS_AVERAGE else [])
+        params['average_with'] = average_with
         # Full Rate needs no overrides: it is a first round's schedule on other
         # weights. Fine Tune does; see warm_start_schedule.
         fine_tune = self.fine_tunes(model, list(dataset.names))
@@ -3189,8 +3590,20 @@ class Base(QDialog):
             'pu_dataset': bool(params.get('pu_dataset')),
             'pu_ignore_conf': params.get('pu_ignore_conf') if params.get('pu_dataset') else None,
             'fine_tuned': fine_tune,
-            'last_epoch': self.weights_combo.currentText() == WEIGHTS_LAST,
+            # An average is no more picked by its score than a last epoch is, so
+            # the two are compared with each other.
+            'last_epoch': weights_kept in (WEIGHTS_LAST, WEIGHTS_AVERAGE),
+            'averaged': len(average_with) + 1 if average_with else 0,
             'val_complete': self.plan['val_complete'],
+            'warm_started': bool(self.last_model_path and model == self.last_model_path),
+            'own_predictions': sum(len(rows) for rows in predictions.values()),
+            'own_predictions_conf': used_conf,
+            # Trained on from here, so no test of the model that comes out of it.
+            # What is answered while this round trains still is one.
+            'answered': [shown.id for shown, _right in self.sample_answers()],
+            # Whether predictions ever trained this model, itself or a round it
+            # continues. Only one they never did can judge them (independent_round).
+            'independent': not predictions and (source is None or bool(source.get('independent'))),
             'stopped': False,
         }
 
@@ -3206,6 +3619,12 @@ class Base(QDialog):
         self.epoch_bar.setValue(0)
         self.epoch_bar.setVisible(True)
         source_note = self.model_source_note(model, fine_tune)
+        if train_on:
+            used = self._pending['own_predictions']
+            source_note += (f" Also trains on {used} of {plural(looked_at, 'unreviewed prediction')}."
+                            if has_model else
+                            " Train on Predictions starts with the next round.")
+            source_note += f" {auto_note}" if auto_note else ""
         self.progress_label.setText(
             f"Round {round_number} starting on {dataset.image_count('train')} training "
             f"images. {source_note}" + (" " + warm_note if warm_note else ""))
@@ -3278,6 +3697,64 @@ class Base(QDialog):
         return bool(self.warm_start_combo.currentText() == WARM_START_FINE
                     and self.last_model_path and model == self.last_model_path
                     and self.best_round and self.best_round.get('labels') == list(classes))
+
+    def round_of(self, model):
+        """The session's round whose folder holds this model file, or None."""
+        if not model or not os.path.isfile(model):
+            return None
+        path = os.path.normcase(os.path.abspath(model))
+        for entry in self.round_history:
+            run_dir = os.path.normcase(os.path.abspath(entry.get('run_dir') or ''))
+            if entry.get('run_dir') and path.startswith(run_dir + os.sep):
+                return entry
+        return None
+
+    def adopted_chain(self):
+        """The rounds behind the model in use, newest first.
+
+        Each one warm started from the next. Ends where a round started from
+        something else, or on another label set. Rounds that were set aside are not
+        in it, since nothing was trained from them.
+        """
+        chain = []
+        for entry in reversed(self.round_history):
+            if not entry.get('adopted'):
+                continue
+            if chain and entry.get('labels') != chain[0].get('labels'):
+                break
+            chain.append(entry)
+            if not entry.get('warm_started'):
+                break
+        return chain
+
+    @staticmethod
+    def own_weights(entry):
+        """A round's own last epoch, not the average it may have kept. None once pruned."""
+        return Base.round_checkpoint(entry.get('run_dir') or '', last=True)
+
+    def rounds_to_average(self, model, classes):
+        """The last epochs to average the next round with, oldest first.
+
+        Only when it continues the best round on the same labels: the mean of two
+        models trained apart is not a model.
+        """
+        if not self.best_round or model != self.last_model_path or self.best_round.get('labels') != classes:
+            return []
+        weights = [self.own_weights(entry) for entry in self.adopted_chain()[:AVERAGE_ROUNDS - 1]]
+        return [path for path in reversed(weights) if path]
+
+    def independent_round(self):
+        """The latest adopted round whose model never trained on predictions, or None."""
+        for entry in reversed(self.round_history):
+            if (entry.get('adopted') and entry.get('independent')
+                    and entry.get('weights') and os.path.isfile(entry['weights'])):
+                return entry
+        return None
+
+    def rounds_in_use(self):
+        """Older rounds a coming one still needs: to average with, and to judge predictions."""
+        independent = self.independent_round()
+        return self.adopted_chain()[:AVERAGE_ROUNDS - 1] + ([independent] if independent else [])
 
     # ------------------------------------------------------------------
     # Choosing a model to start from
@@ -3493,6 +3970,10 @@ class Base(QDialog):
             'model': self.chosen_model(),
             'warm_start': self.warm_start_combo.currentText(),
             'weights': self.weights_combo.currentText(),
+            'train_on_predictions': self.train_on_combo.currentText() == "True",
+            'train_on_confidence': ("Auto" if self.train_on_spinbox.value() == AUTO_CONF
+                                    else round(self.train_on_spinbox.value(), 2)),
+            'fit_boxes': self.fit_combo is not None and self.fit_combo.currentText() == "True",
             'epochs': self.epochs_spinbox.value(),
             'patience': self.patience_spinbox.value(),
             'imgsz': self.imgsz_spinbox.value(),
@@ -3542,6 +4023,7 @@ class Base(QDialog):
             'pu_dataset': bool(entry.get('pu_dataset')),
             'pu_ignore_conf': entry.get('pu_ignore_conf'),
             'last_epoch': bool(entry.get('last_epoch')),
+            'averaged': entry.get('averaged', 0),
             'val_complete': bool(entry.get('val_complete')),
             'metrics': {
                 'precision': entry.get('precision'),
@@ -3557,6 +4039,8 @@ class Base(QDialog):
                 'train_images': record.get('train_images'),
                 'background': record.get('background'),
                 'annotations': record.get('annotations'),
+                'own_predictions': record.get('own_predictions', 0),
+                'own_predictions_conf': record.get('own_predictions_conf'),
                 'precision': record.get('precision'),
                 'recall': record.get('recall'),
                 'map50': record.get('map50'),
@@ -3567,6 +4051,7 @@ class Base(QDialog):
                 'pu_ignore_conf': record.get('pu_ignore_conf'),
                 'fine_tuned': bool(record.get('fine_tuned')),
                 'last_epoch': bool(record.get('last_epoch')),
+                'averaged': record.get('averaged', 0),
                 'val_complete': bool(record.get('val_complete')),
                 'stopped': record.get('stopped'),
                 'labels': list(record.get('labels') or []),
@@ -3658,7 +4143,7 @@ class Base(QDialog):
         target = self.unique_directory(directory, self.session_folder_name(entry))
         os.makedirs(target)
 
-        # best.pt or last.pt, whichever this round kept.
+        # best.pt, last.pt or average.pt, whichever this round kept.
         shutil.copy2(entry['weights'], os.path.join(target, os.path.basename(entry['weights'])))
 
         run_dir = entry.get('run_dir')
@@ -3833,6 +4318,7 @@ class Base(QDialog):
         self.last_round_outcome = None
         self.last_predicted_images = []
         self.last_source = None
+        self.sampled = {}
         self.last_skipped = {}
         self.baseline_counts = None
         # The frozen class order goes too. It exists to keep round n+1's class
@@ -3986,12 +4472,17 @@ class Base(QDialog):
         improved = False
         if pending:
             weights = self.round_checkpoint(pending['run_dir'], last=bool(pending.get('last_epoch')))
+            average, scores = self.usable_average(pending) if weights else (None, None)
+            weights = average or weights
 
-            self.record_round(pending, weights)
+            self.record_round(pending, weights, scores)
             improved = self.round_improved()
+            self.round_history[-1]['adopted'] = bool(weights and improved)
             if weights and improved:
                 self.last_model_path = weights
                 self.best_round = self.round_history[-1]
+                for annotation_id in pending.get('answered', ()):
+                    self.sampled.pop(annotation_id, None)
                 self.update_pu_availability()
 
         self.finish_round()
@@ -4015,6 +4506,7 @@ class Base(QDialog):
             # The round whose model is still in use, when this one lost to it.
             'set_aside_for': (self.best_round.get('round')
                               if weights and not improved and self.best_round else None),
+            'plateau': self.plateau(self.round_history),
         }
 
         # Everything downstream uses the best model, not the newest one. A round
@@ -4092,6 +4584,52 @@ class Base(QDialog):
         return metric > Base.round_score(best)
 
     @staticmethod
+    def plateau(history):
+        """(the rounds, the round before them) when the latest ones brought no clear gain.
+
+        None otherwise. A gain is measured from the last round that made a clear one, so
+        several small steps in the same direction add up to one. Only among rounds that
+        can be compared with the latest, and that were left to finish.
+        """
+        if not history or history[-1].get('stopped'):
+            return None
+        rounds = [entry for entry in history
+                  if Base.round_score(entry) is not None and not entry.get('stopped')
+                  and Base.rounds_comparable(entry, history[-1])]
+        if not rounds or rounds[-1] is not history[-1]:
+            return None
+
+        last_gain, since = rounds[0], []
+        for entry in rounds[1:]:
+            if Base.round_score(entry) - Base.round_score(last_gain) >= CLEAR_GAIN - 1e-9:
+                last_gain, since = entry, []
+            else:
+                since.append(entry)
+        if len(since) < PLATEAU_ROUNDS:
+            return None
+        return [entry['round'] for entry in since], last_gain['round']
+
+    def usable_average(self, pending):
+        """(weights, scores) of this round's average, or (None, None) to keep the round alone.
+
+        Clears pending['averaged'] in the second case, so the round is recorded as
+        what it is.
+        """
+        if not pending.get('averaged'):
+            return None, None
+        weights, scores = read_average(pending['run_dir'])
+        alone = self.round_score(self.read_metrics(pending['run_dir'], last=True))
+        average = self.round_score(scores)
+        if weights and (alone is None or (average is not None and average >= AVERAGE_FLOOR * alone)):
+            return weights, scores
+
+        if weights:
+            print(f"Active Learning: the average scored {average or 0:.3f} against {alone:.3f} for the "
+                  f"round alone, so the round alone is kept.")
+        pending['averaged'] = 0
+        return None, None
+
+    @staticmethod
     def post_round_weights(weights, best_weights):
         """The weights the prediction pass after a round uses, or None.
 
@@ -4107,7 +4645,7 @@ class Base(QDialog):
     @staticmethod
     def round_mode(entry):
         """What a score depends on besides labels: (PU, scored on complete images alone,
-        read off the last epoch)."""
+        read off the last epoch or an average of them)."""
         return (bool(entry.get('pu_dataset')), bool(entry.get('val_complete')),
                 bool(entry.get('last_epoch')))
 
@@ -4157,7 +4695,8 @@ class Base(QDialog):
         skipped = Base.skipped_note(outcome.get('skipped'))
         # First, whichever branch follows: the predictions below are not this
         # round's, and nothing else on the panel would say so.
-        aside = Base.set_aside_note(outcome) + Base.search_note(outcome)
+        aside = (Base.set_aside_note(outcome) + Base.plateau_note(outcome)
+                 + Base.search_note(outcome))
         repeats = outcome.get('repeats', 0)
         looked_at = outcome.get('looked_at') or outcome.get('candidates', 0)
 
@@ -4166,8 +4705,9 @@ class Base(QDialog):
                               f"{outcome.get('predicted_on', 0)} images. ")
             if repeats:
                 detail += f"{repeats} more were left out because you deleted them before. "
-            action = ("Next: walk the queue with Next and Previous, marking each "
-                      "prediction verified or for review, and deleting the wrong ones.")
+            action = ("Next: press Review Sample to check a mix of them in the Gallery, or walk "
+                      "the queue with Next and Previous. Mark each prediction verified or for "
+                      "review, and delete the wrong ones.")
         elif repeats:
             detail = aside + (f"The model found only what you had deleted before "
                               f"({repeats} predictions). " + skipped)
@@ -4195,6 +4735,11 @@ class Base(QDialog):
             detail = "Training produced no weights. "
             action = "Next: check the console output for what went wrong."
 
+        if outcome.get('plateau') and outcome.get('weights'):
+            action = ("Next: stop here and press Save Session, or give the next round something new. "
+                      "Check a Review Sample, annotate objects the model missed, or choose a folder "
+                      "of different images under Look In on the Setup tab.")
+
         return headline, detail, action
 
     @staticmethod
@@ -4213,6 +4758,16 @@ class Base(QDialog):
         if outcome.get('predictions'):
             note += ". That model made the predictions waiting for review"
         return note + ". "
+
+    @staticmethod
+    def plateau_note(outcome):
+        """That the last rounds did not help, or "" while they do."""
+        rounds, last_gain = (outcome or {}).get('plateau') or ((), None)
+        if not rounds:
+            return ""
+        numbers = ", ".join(str(number) for number in rounds[:-1]) + f" and {rounds[-1]}"
+        return (f"Rounds {numbers} brought no clear gain over round {last_gain}, so more of the "
+                f"same will probably not help. ")
 
     @staticmethod
     def search_note(outcome):
@@ -4294,7 +4849,7 @@ class Base(QDialog):
             return 'warn', f"Round {number} stopped early"
         if outcome.get('set_aside_for'):
             return 'warn', f"Round {number} set aside"
-        return 'ok', f"Round {number} finished"
+        return 'ok', f"Round {number} finished" + (", no clear gain" if outcome.get('plateau') else "")
 
     def latest_delta(self):
         """The change the last scored round made, for the Change tile.
@@ -4361,7 +4916,7 @@ class Base(QDialog):
         self.position_label.setText(position or "--")
         self.position_label.setStyleSheet(review_position_style(bool(position)))
 
-        for button in (self.previous_button, self.next_button,
+        for button in (self.sample_button, self.previous_button, self.next_button,
                        self.verify_button, self.mark_review_button):
             button.setEnabled(bool(total))
 
@@ -4438,6 +4993,48 @@ class Base(QDialog):
                 return annotation
         return None
 
+    def selected_waiting(self):
+        """Every selected annotation still waiting for review, on whichever image.
+
+        The Gallery selects across images, and the canvas only knows about the ones
+        on the image it is showing.
+        """
+        manager = getattr(self.main_window, 'selection_manager', None)
+        selected = set(manager.get_selected_ids()) if manager is not None else set()
+        return [a for a in self.unverified_annotations() if a.id in selected]
+
+    def open_review_sample(self):
+        """Show a fair handful of the waiting predictions in the Gallery.
+
+        Whatever the last sample still has waiting stays in, topped up with new
+        ones: otherwise pressing the button again would quietly pass over the
+        predictions that were hard to answer, which are the ones that say most.
+        """
+        review_label = self.label_window.get_review_label()
+        waiting = [a for a in self.unverified_annotations() if a.label is not review_label]
+        if not waiting:
+            self.show_status("Active Learning: nothing is awaiting review.")
+            return
+
+        sample = [a for a in waiting if a.id in self.sampled]
+        rest = [a for a in waiting if a.id not in self.sampled]
+        sample += [rest[index] for index in review_sample(
+            [self.top_confidence(a) or 0.0 for a in rest], [a.image_path for a in rest],
+            SAMPLE_SIZE - len(sample))]
+        for a in sample:
+            self.sampled.setdefault(a.id, SimpleNamespace(
+                id=a.id, image_path=a.image_path, label=a.label, cropped_bbox=list(a.cropped_bbox)))
+
+        # Or Ctrl+Space would confirm whatever happened to be selected before
+        self.main_window.selection_manager.clear_selection()
+        gallery = self.main_window.annotation_viewer_window
+        self.main_window.gallery_dock.toggleView(True)
+        if gallery.sort_combo.currentText() == "None":
+            gallery.sort_combo.setCurrentText("Confidence")
+        gallery.show_only({a.id for a in sample})
+        self.show_status(f"Active Learning: {len(sample)} of {plural(len(waiting), 'waiting prediction')} "
+                         "in the Gallery. Right: Ctrl+Space. Wrong: Delete. Cannot tell: Mark as Review.")
+
     def go_to_annotation(self, annotation):
         """Open the annotation's image if needed, then select and centre it."""
         try:
@@ -4480,7 +5077,21 @@ class Base(QDialog):
         The annotation leaves the queue as a result, so the next one to look at
         is whatever has taken its place -- not the one after it, which would skip
         an annotation on every press.
+
+        Several at once, or one on an image that is not open, were picked in the
+        Gallery. The next ones are there too, so the canvas stays where it is.
         """
+        chosen = self.selected_waiting()
+        if len(chosen) > 1 or (chosen and chosen[0].image_path
+                               != getattr(self.annotation_window, 'current_image_path', None)):
+            for annotation in chosen:
+                action(annotation)
+            for image_path in {annotation.image_path for annotation in chosen}:
+                self.image_window.update_image_annotations(image_path, update_counts=False)
+            self.refresh_dataset()
+            self.show_status(f"Active Learning: {plural(len(chosen), 'prediction')} {description}.")
+            return
+
         order = self.review_order()
         if not order:
             self.show_status("Active Learning: nothing is awaiting review.")
@@ -4539,15 +5150,16 @@ class Base(QDialog):
         """The one line telling the user what to do, with no numbers in it."""
         if not outcome:
             if self.awaiting.get('total'):
-                return ("Next: walk the queue with Next and Previous, marking each "
-                        "prediction verified or for review." + self.auto_train_note())
+                return ("Next: press Review Sample to check a mix of what is waiting in the "
+                        "Gallery, or walk the queue with Next and Previous. Mark each prediction "
+                        "verified or for review." + self.auto_train_note())
             return ("Next: confirm a handful of examples of each label, then train the "
                     "first round from the Setup tab.")
         if outcome.get('failed'):
             return ("Next: the round was abandoned and your annotations are unchanged. "
                     "Check the console for the error, then train again.")
 
-        auto = self.auto_train_note()
+        auto = self.auto_conf_note() + self.auto_train_note()
         _headline, detail, action = self.next_step_parts(outcome)
         if outcome.get('predictions'):
             # The tiles carry the counts now. Repeating them in a sentence
@@ -4556,10 +5168,26 @@ class Base(QDialog):
             # do something, to the end of a paragraph. A set aside round is the
             # exception: which model made the predictions is not a count. Nor are
             # the images it found nothing on.
-            return self.set_aside_note(outcome) + self.search_note(outcome) + action + auto
+            return (self.set_aside_note(outcome) + self.plateau_note(outcome)
+                    + self.search_note(outcome) + action + auto)
         # The rounds that produced nothing are the exception: what went wrong is
         # not a number, and no tile can show it.
         return detail + action + auto
+
+    def auto_conf_note(self):
+        """How many answers Auto is short of, or "" when Train on Predictions is not on Auto.
+
+        Without them the next round uses no predictions, which would otherwise only be
+        said once it is training.
+        """
+        if (self.train_on_combo.currentText() != "True" or self.best_round is None
+                or self.train_on_spinbox.value() != AUTO_CONF):
+            return ""
+        answers = len(self.sample_answers())
+        if answers >= AUTO_ANSWERS:
+            return f" Train on Predictions has the {answers} Review Sample answers it needs."
+        return (f" Train on Predictions needs {AUTO_ANSWERS} Review Sample answers about this model "
+                f"and has {answers}.")
 
     def auto_train_note(self):
         """What the automatic trigger is still waiting for, if it is on.
@@ -4759,10 +5387,16 @@ class Base(QDialog):
         if not self.isVisible():
             self.end_status_reporting()
 
-    def record_round(self, pending, weights):
-        """Add a row describing what this round trained on and how it scored."""
+    def record_round(self, pending, weights, scores=None):
+        """Add a row describing what this round trained on and how it scored.
+
+        `scores` are the average's when that is what the round kept: results.csv
+        only knows the epochs.
+        """
         dataset = pending['dataset']
         metrics = self.read_metrics(pending['run_dir'], last=bool(pending.get('last_epoch'))) or {}
+        metrics.update(scores or {})
+        own_predictions = int(pending.get('own_predictions') or 0)
 
         self.round_history.append({
             'round': pending['round'],
@@ -4773,7 +5407,12 @@ class Base(QDialog):
             'base_model': pending.get('base_model'),
             'train_images': dataset.image_count('train'),
             'background': dataset.negative_count('train'),
-            'annotations': dataset.annotation_count('train'),
+            # Confirmed ones, with the predictions it trained on beside them.
+            'annotations': dataset.annotation_count('train') - own_predictions,
+            'own_predictions': own_predictions,
+            'own_predictions_conf': pending.get('own_predictions_conf'),
+            'independent': bool(pending.get('independent')),
+            'warm_started': bool(pending.get('warm_started')),
             'precision': metrics.get('precision'),
             'recall': metrics.get('recall'),
             'map50': metrics.get('map50'),
@@ -4786,6 +5425,7 @@ class Base(QDialog):
             'pu_ignore_conf': pending.get('pu_ignore_conf'),
             'fine_tuned': bool(pending.get('fine_tuned')),
             'last_epoch': bool(pending.get('last_epoch')),
+            'averaged': int(pending.get('averaged') or 0),
             'val_complete': bool(pending.get('val_complete')),
             'stopped': bool(pending.get('stopped')),
         })
@@ -4816,7 +5456,8 @@ class Base(QDialog):
                 HIST_ROUND: entry.get('round', row + 1),
                 HIST_IMAGES: entry.get('train_images', 0),
                 HIST_BACKGROUND: entry.get('background', 0),
-                HIST_ANNOTATIONS: entry.get('annotations', 0),
+                HIST_ANNOTATIONS: (f"{entry.get('annotations', 0)} + {entry['own_predictions']}"
+                                   if entry.get('own_predictions') else entry.get('annotations', 0)),
                 HIST_PRECISION: cell('precision'),
                 HIST_RECALL: cell('recall'),
                 HIST_MAP: cell('map50'),
@@ -4842,7 +5483,8 @@ class Base(QDialog):
             self.color_delta_cell(row, values[HIST_DELTA])
 
             tags = [tag for tag, on in (("PU", mode[0]), ("complete", mode[1]),
-                                        ("last epoch", mode[2]),
+                                        ("average", entry.get('averaged')),
+                                        ("last epoch", mode[2] and not entry.get('averaged')),
                                         ("stopped", entry.get('stopped'))) if on]
             if tags:
                 item = self.history_table.item(row, HIST_ROUND)
@@ -4891,6 +5533,7 @@ class Base(QDialog):
         look at the run are built on, and they are small.
         """
         keep = {entry.get('weights') for entry in self.round_history[-KEEP_ROUND_WEIGHTS:]}
+        keep.update(entry.get('weights') for entry in self.rounds_in_use())
         keep.add(self.last_model_path)
 
         for entry in self.round_history[:-KEEP_ROUND_WEIGHTS]:
@@ -4898,7 +5541,8 @@ class Base(QDialog):
             if not weights or weights in keep:
                 continue
             directory = os.path.dirname(weights)
-            if not os.path.isdir(directory):
+            # A whole folder goes, so only ever one this dialog made
+            if not os.path.isdir(directory) or not self.inside_runs_root(directory):
                 continue
             try:
                 shutil.rmtree(directory, ignore_errors=True)
@@ -5299,12 +5943,15 @@ class Base(QDialog):
         except Exception:
             pass
 
-    def predict_each(self, model, image_paths, title):
+    def predict_each(self, model, image_paths, title, conf=None):
         """Yield (image_path, results) per image, behind one progress bar.
 
         A failure on one image is printed and skipped: losing a whole pass
-        because a single file could not be read would cost the round.
+        because a single file could not be read would cost the round. Whether the
+        user cancelled is left in _pass_cancelled. `conf` is the uncertainty
+        threshold unless given.
         """
+        self._pass_cancelled = False
         progress_bar = ProgressBar(self, title=title)
         progress_bar.show()
         progress_bar.start_progress(len(image_paths))
@@ -5315,11 +5962,12 @@ class Base(QDialog):
             for image_path in image_paths:
                 if progress_bar.canceled:
                     print("Active Learning: prediction pass cancelled.")
+                    self._pass_cancelled = True
                     break
                 try:
                     results = model.predict(
                         image_path,
-                        conf=self.main_window.get_uncertainty_thresh(),
+                        conf=self.main_window.get_uncertainty_thresh() if conf is None else conf,
                         iou=self.main_window.get_iou_thresh(),
                         imgsz=self.imgsz_spinbox.value(),
                         device=self.main_window.device,
@@ -5351,6 +5999,53 @@ class Base(QDialog):
                 class_mapping[code] = label.to_dict()
         return ResultsProcessor(self.main_window, class_mapping)
 
+    def fit_boxes(self, sam, image_path, annotations):
+        """(the predictions with SAM's boxes, how many it changed), surest first.
+
+        A box SAM cannot fit, or fits to something that spills out of it, stays as
+        the model drew it. Fitting can also bring two predictions onto one object,
+        or one onto an annotation already there. That is the same object twice, so
+        the less sure one goes.
+
+        :param sam: The SAM Deploy Predictor dialog, between begin_batch and end_batch.
+        """
+        annotations = sorted(annotations, key=lambda a: -(self.top_confidence(a) or 0.0))
+        settings = fitting_ops.FitSettings()
+        try:
+            source = fitting_ops.ImageSource(image_path, settings.max_full_pixels)
+            fits = fitting_ops.fit_boxes(sam.loaded_model, source, [a.cropped_bbox for a in annotations],
+                                         sam._snapped_imgsz(), settings)
+        except Exception as e:
+            print(f"Warning: could not fit the boxes on {image_path}: {e}")
+            return annotations, 0
+
+        annotated = [a.cropped_bbox for a in self.annotation_window.get_image_annotations(image_path)
+                     if isinstance(a, (RectangleAnnotation, PolygonAnnotation))]
+        same_object = self.main_window.get_iou_thresh()
+        kept, changed = [], 0
+        for annotation, fit in zip(annotations, fits):
+            if fit.action == fitting_ops.UPDATED:
+                annotation = self.with_box(annotation, fit.box)
+                others = annotated + [a.cropped_bbox for a in kept if a.label is annotation.label]
+                if self.overlaps([annotation.cropped_bbox], others)[0] > same_object:
+                    continue
+                changed += 1
+            kept.append(annotation)
+        return kept, changed
+
+    @staticmethod
+    def with_box(annotation, box):
+        """The same prediction with another box. For one that is not in the project yet."""
+        left, top, right, bottom = box
+        fitted = RectangleAnnotation(QPointF(left, top), QPointF(right, bottom),
+                                     label=annotation.label, image_path=annotation.image_path,
+                                     transparency=annotation.transparency,
+                                     show_confidence=annotation.show_confidence)
+        fitted.verified = annotation.verified
+        fitted.user_confidence = dict(annotation.user_confidence)
+        fitted.machine_confidence = dict(annotation.machine_confidence)
+        return fitted
+
     def run_predictions(self, model, image_paths):
         """Predict onto the chosen images, leaving everything unverified.
 
@@ -5377,22 +6072,35 @@ class Base(QDialog):
         # rather than still reporting the training that finished a moment ago.
         self.show_status(f"Active Learning: predicting on {len(image_paths)} images...")
 
-        added = repeats = 0
-        for image_path, results in self.predict_each(model, image_paths,
-                                                     "Predicting on Un-reviewed Images"):
-            try:
-                if self.task == 'segment':
-                    annotations = results_processor.build_segmentation_annotations(results)
-                else:
-                    annotations = results_processor.build_detection_annotations(results)
-                found = len(annotations)
-                annotations = self.drop_rejected(image_path, annotations)
-                repeats += found - len(annotations)
-                if annotations:
-                    self.annotation_window.add_annotations(annotations)
-                    added += len(annotations)
-            except Exception as e:
-                print(f"Warning: could not add annotations for {image_path}: {e}")
+        added = repeats = refitted = 0
+        sam = self.main_window.sam_deploy_predictor_dialog if self.fit_boxes_requested() else None
+        session = sam.begin_batch() if sam is not None else None
+        try:
+            for image_path, results in self.predict_each(model, image_paths,
+                                                         "Predicting on Un-reviewed Images"):
+                try:
+                    if self.task == 'segment':
+                        annotations = results_processor.build_segmentation_annotations(results)
+                    else:
+                        annotations = results_processor.build_detection_annotations(results)
+                    found = len(annotations)
+                    annotations = self.drop_rejected(image_path, annotations)
+                    repeats += found - len(annotations)
+                    if sam is not None and annotations:
+                        annotations, changed = self.fit_boxes(sam, image_path, annotations)
+                        refitted += changed
+                        # Again, since what the user deleted was a fitted box too
+                        found = len(annotations)
+                        annotations = self.drop_rejected(image_path, annotations)
+                        repeats += found - len(annotations)
+                    if annotations:
+                        self.annotation_window.add_annotations(annotations)
+                        added += len(annotations)
+                except Exception as e:
+                    print(f"Warning: could not add annotations for {image_path}: {e}")
+        finally:
+            if sam is not None:
+                sam.end_batch(session)
 
         # The Image Window is pointed at what is now waiting, rather than left
         # showing the whole project with the new work hidden somewhere in it.
@@ -5401,6 +6109,7 @@ class Base(QDialog):
         self.record_outcome(predictions=added, predicted_on=len(image_paths), repeats=repeats)
         self.show_status(f"Active Learning: {added} predictions added across "
                          f"{len(image_paths)} images, all awaiting review."
+                         + (f" SAM changed {plural(refitted, 'box', 'boxes')}." if sam is not None else "")
                          + (f" {repeats} you had deleted before were left out." if repeats else ""))
 
     def show_status(self, message):

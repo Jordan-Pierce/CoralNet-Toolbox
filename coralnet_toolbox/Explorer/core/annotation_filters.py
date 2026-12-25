@@ -191,9 +191,11 @@ class FilterState:
     """What the user picked for each filter, as a frozenset of values per key.
 
     Filters not stored do not restrict; a stored empty set lets nothing through.
+    With `only`, a set of annotation ids, nothing else passes either way.
     """
 
-    def __init__(self, specs=None):
+    def __init__(self, specs=None, only=None):
+        self.only = None if only is None else frozenset(only)
         self._specs = {}
         for key, spec in (specs or {}).items():
             self.set(key, spec)
@@ -215,19 +217,21 @@ class FilterState:
         return len(self._specs)
 
     def is_empty(self):
-        return not self._specs
+        return not self._specs and self.only is None
 
     def copy(self):
-        return FilterState(dict(self._specs))
+        return FilterState(dict(self._specs), self.only)
 
     def __eq__(self, other):
-        return isinstance(other, FilterState) and self._specs == other._specs
+        return isinstance(other, FilterState) and self._specs == other._specs and self.only == other.only
 
     def __ne__(self, other):
         return not self.__eq__(other)
 
     def matches(self, annotation):
         """True if the annotation passes every active filter."""
+        if self.only is not None and annotation.id not in self.only:
+            return False
         for key, spec in self._specs.items():
             if not FILTERS_BY_KEY[key].accepts(annotation, spec):
                 return False

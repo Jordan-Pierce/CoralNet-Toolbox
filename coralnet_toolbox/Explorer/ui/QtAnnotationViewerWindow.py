@@ -375,6 +375,22 @@ class AnnotationViewerWindow(QWidget):
         finally:
             self._update_filter_controls()
 
+    def show_only(self, annotation_ids):
+        """Show just these annotations, until a filter is applied again.
+
+        A filter rather than an isolation: nothing else is cropped for it, and
+        deleting one of them leaves the others on show. The filter the user has
+        set is left as it is, so Apply Filter goes back to it.
+        """
+        self.applied_filter_state = FilterState(only=annotation_ids)
+        self._filter_applied = True
+        self.isolated_mode = False
+        self.isolated_ids = None
+        self.active_ordered_ids = []
+        self._verified_scores = None
+        self.refresh_annotations()
+        self._update_filter_controls()
+
     @pyqtSlot(str)
     def on_image_loaded(self, image_path):
         """
@@ -740,7 +756,10 @@ class AnnotationViewerWindow(QWidget):
                 except Exception:
                     pass
             else:
-                # Start background worker
+                # Start background worker. The flag goes up first: showing the bar
+                # runs events, and a refresh among them would start a second
+                # worker on the same images. Two threads reading one file crash.
+                self._cropping_in_progress = True
                 progress_bar = ProgressBar(parent=self.main_window, title="Cropping images...")
                 progress_bar.set_title("Cropping images...")
                 progress_bar.start_progress(len(anns_needing_crops))
@@ -749,7 +768,6 @@ class AnnotationViewerWindow(QWidget):
                 QApplication.processEvents()
 
                 worker = CroppingWorker(anns_needing_crops, raster_manager)
-                self._cropping_in_progress = True
                 self._cropping_worker = worker
 
                 # Track processed count locally so we can update the modal

@@ -455,7 +455,8 @@ All dock windows (Annotation Window, Labels Window, Rasters Window, Confidence W
     application is open
   - Choose the labels to include and a model, then press **Train Round**. Training reads
     the project directly — no dataset is exported — and uses **verified annotations
-    only**, so a round never trains on its own guesses
+    only**, so a round never trains on its own guesses unless you turn on **Train on
+    Predictions**
   - **Browse** to start from a model of your own, or from an earlier session's best.
     Otherwise leave the default nano model: rounds are only useful if they are cheap
     enough to run often
@@ -467,13 +468,24 @@ All dock windows (Annotation Window, Labels Window, Rasters Window, Confidence W
     **Apply Filter**, and sort by **Confidence**: the model's least certain predictions
     group together at the top, which is exactly where your attention is worth most
     - <kbd>Ctrl</kbd> + <kbd>Space</kbd> confirms everything selected in one press —
-      select a whole high-confidence bucket and accept it at once
+      select a whole high-confidence bucket and accept it at once. A mistake in there is
+      then trained on in every later round, so if you would only be skimming them, leave
+      them unreviewed and turn on **Train on Predictions** instead
     - <kbd>Ctrl</kbd> + <kbd>Right-Click</kbd> jumps to an annotation on the canvas when
       you need to see it in context; <kbd>Delete</kbd> removes a wrong one from there
 
+  - **Too many predictions to go through?** Press **Review Sample** on the **Session** tab.
+    It shows about 100 of them in the Gallery, some of every confidence and from as many
+    images as possible, so your answers also tell you how sure the model has to be before
+    you can trust it. **Train on Predictions** can set its confidence from them
+    - Select them there. Right: <kbd>Ctrl</kbd> + <kbd>Space</kbd>. Wrong: <kbd>Delete</kbd>.
+      Cannot tell: **Mark as Review**
+    - Press it again for more: the ones you have not answered stay in. **Apply Filter**
+      brings your own filter back
   - You can also review from the session window: **Previous** / **Next** walk what is
     waiting, least confident first, opening each image and centring the annotation.
-    **Mark Verified** confirms it; **Mark as Review** parks anything you cannot judge yet
+    **Mark Verified** confirms it; **Mark as Review** parks anything you cannot judge yet.
+    With several selected in the Gallery, both act on all of them
   - **Deleting a prediction says it was wrong.** Rounds do not propose that label on that
     spot again, and with **PU Dataset** on the spot counts as background. If something real
     is there with the wrong label or a poor outline, correct it instead of deleting it.
@@ -514,6 +526,12 @@ All dock windows (Annotation Window, Labels Window, Rasters Window, Confidence W
       in ten by chance, to show you objects the model cannot find yet
     - You can keep annotating while it looks. **Stop** ends the search and picks from the
       images seen so far
+  - **Fit Boxes** (Detect, off by default) lets SAM redraw each new prediction's box around
+    the object inside it before you see it, so there is less to correct and the next round
+    learns from tighter boxes. Load a model in the **SAM Deploy Predictor** first
+    - A box SAM cannot fit, or is unsure of, stays as the model drew it. If two predictions
+      end up on the same object, the surer one is kept
+    - **Re-run Predictions** fits boxes too
   - Annotations stored with the images in a folder are not read. To add them, use **Import
     Dataset** with **Only images already in the project** once the images are in, then press
     **Re-run Predictions** to clear the predictions they replace
@@ -537,12 +555,39 @@ All dock windows (Annotation Window, Labels Window, Rasters Window, Confidence W
     - **Best Epoch** (default): the one that scored highest on the validation images
     - **Last Epoch**: the final one. Safer when validation has few annotations, or many
       objects nobody has labeled, because the highest score is then partly luck
+    - **Round Average**: the final epoch, averaged with those of the two rounds before it.
+      Steadier than any one round. It needs **Warm Start** and works from the second round
+      on. If the average scores clearly lower, the round alone is kept. These rounds are
+      marked **(average)** and compared with **Last Epoch** rounds
+  - **Train on Predictions** (off by default) also trains on predictions you have not
+    reviewed, when the model is sure of them. Worth turning on when images hold more
+    objects than you can annotate
+    - They stay unverified, and none is used for good. Before each round the best model
+      looks again, and only what it still finds at the confidence beside it is used. While
+      the session has a model that never trained on predictions, that one has to see it too
+    - The confidence is **Auto** by default: the lowest one where about 90% of your
+      **Review Sample** answers were right. Verified counts as right, deleted or relabeled as
+      wrong. It needs 50 answers about the model in use, so check a new sample after every
+      round that is kept. Until then rounds use no predictions
+    - Or set the confidence yourself. Too high is no safer: the model then trains on little
+      but what it already knows, which can make it worse
+    - They are used only on training images where you confirmed something, and never for
+      scoring. It starts with the second round
+    - **Annotations** in the **Rounds** table then reads like `120 + 45`: 120 confirmed,
+      45 predictions
+    - The boxes are the model's own unless **Fit Boxes** is on. Turn it on when you can: it
+      gives the round better ones to learn from
+    - Turn **PU Dataset** on with it when you can, so predictions that are left out are not
+      taught as background
   - A round's model is kept only if it beat the best round before it, so predictions and
     **Deploy Model** always use the best model rather than the newest. The **Rounds**
     table reports mAP50 and mAP50-95, and **Change** is the column to read: it is blank
     when a round trained on different labels and is not comparable. Rounds scored on
     complete images are marked **(complete)** and only compared with each other, so the
     first of them is always kept
+  - After two rounds in a row without a clear gain (0.01 mAP50-95), the **Session** tab says
+    so. More of the same will probably not help then: stop and **Save Session**, or add
+    annotations of what the model misses, or different images
   - **PU Dataset** (Detect and Segment) trains the project as positive-unlabeled. Before
     a round trains, the model looks through your training images for objects nobody has
     annotated. What it is fairly sure about is treated as unknown rather than as

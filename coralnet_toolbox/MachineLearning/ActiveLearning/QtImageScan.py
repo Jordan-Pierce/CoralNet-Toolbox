@@ -12,6 +12,7 @@ into scores and hands them to pick_images().
 import os
 import random
 import traceback
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -118,6 +119,66 @@ def pick_images(scores, colours, count):
         novelty = np.minimum(novelty, distance / NEAR_COPY)
 
     return picks
+
+
+def review_sample(confidences, images, count):
+    """Indices of up to `count` predictions to check by eye, a fair mix of what is waiting.
+
+    Takes turns between bands of confidence a tenth wide, so how often the model is
+    right can be read off at every confidence rather than only where most of its
+    predictions sit. Within a band it is chance, from the image that has given the
+    fewest so far, so that as many images as possible get something confirmed.
+
+    :param confidences: Per prediction, how sure the model is, 0 to 1.
+    :param images: Per prediction, the image it is on.
+    """
+    bands = {}
+    for index in random.sample(range(len(confidences)), len(confidences)):
+        bands.setdefault(min(int(confidences[index] * 10), 9), []).append(index)
+
+    picks, given = [], Counter()
+    while len(picks) < count and any(bands.values()):
+        for band in sorted(bands):
+            if not bands[band] or len(picks) == count:
+                continue
+            index = min(bands[band], key=lambda i: given[images[i]])
+            bands[band].remove(index)
+            given[images[index]] += 1
+            picks.append(index)
+
+    return picks
+
+
+def right_cutoff(confidences, right, waiting, share, least):
+    """The lowest confidence above which the model is right often enough, from a checked sample.
+
+    Read in the bands review_sample picks from. The sample has as many from a band where
+    few predictions wait as from one where most do, so each band counts for what is
+    waiting in it rather than for its answers.
+
+    :param confidences: Per answer, how sure the model is, 0 to 1.
+    :param right: Per answer, whether the prediction was right.
+    :param waiting: Confidence of every prediction the cutoff will be used on.
+    :param share: How many of the ones above the cutoff have to be right, 0 to 1.
+    :param least: Answers needed above a cutoff before it is believed.
+    :return: (cutoff, share right above it), or None when no confidence will do.
+    """
+    def band(confidence):
+        return min(int(confidence * 10), 9)
+
+    answers = {}
+    for confidence, was_right in zip(confidences, right):
+        answers.setdefault(band(confidence), []).append(was_right)
+    counts = Counter(band(confidence) for confidence in waiting)
+
+    best, answered, total, total_right = None, 0, 0, 0.0
+    for lowest in sorted(answers, reverse=True):
+        answered += len(answers[lowest])
+        total += counts[lowest]
+        total_right += counts[lowest] * sum(answers[lowest]) / len(answers[lowest])
+        if answered >= least and total and total_right / total >= share - 1e-9:
+            best = (lowest / 10, total_right / total)
+    return best
 
 
 # ----------------------------------------------------------------------------------------------------------------------
